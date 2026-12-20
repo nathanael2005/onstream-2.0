@@ -485,7 +485,7 @@ class MediaRepositoryImpl @Inject constructor(
         playbackResumeDao.clearAll()
     }
 
-    override suspend fun pullCloudUserData() = withContext(Dispatchers.IO) {
+    override suspend fun pullCloudUserData(): Unit = withContext(Dispatchers.IO) {
         val auth = authSessionManager ?: return@withContext
         if (!auth.getCurrentSession().isSignedIn) return@withContext
 
@@ -498,13 +498,20 @@ class MediaRepositoryImpl @Inject constructor(
             val favorites = favoritesDeferred.await()
             val resumes = resumesDeferred.await()
 
-            watchHistoryDao.clearWatchHistory()
-            favoritesDao.clearAll()
-            playbackResumeDao.clearAll()
-
-            history.forEach { watchHistoryDao.insertWatchHistory(WatchHistoryEntity.fromDomain(it)) }
-            favorites.forEach { favoritesDao.insertFavorite(FavoriteEntity.fromDomain(it)) }
-            resumes.forEach { playbackResumeDao.insertPlaybackResume(PlaybackResumeEntity.fromDomain(it)) }
+            // Merge cloud rows into local Room without wiping local data if offline/refresh fails.
+            history?.forEach { item ->
+                watchHistoryDao.insertWatchHistory(WatchHistoryEntity.fromDomain(item))
+            }
+            favorites?.forEach { item ->
+                favoritesDao.insertFavorite(FavoriteEntity.fromDomain(item))
+            }
+            resumes?.forEach { item ->
+                val compositeId = PlaybackResumeEntity.buildId(item.tmdbId, item.seasonNumber, item.episodeNumber)
+                val local = playbackResumeDao.getPlaybackResumeById(compositeId)
+                if (local == null || item.updatedAt >= local.updatedAt) {
+                    playbackResumeDao.insertPlaybackResume(PlaybackResumeEntity.fromDomain(item))
+                }
+            }
         }
     }
 }

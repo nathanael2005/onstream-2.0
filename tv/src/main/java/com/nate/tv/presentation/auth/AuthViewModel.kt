@@ -27,10 +27,10 @@ class AuthViewModel @Inject constructor(
     private val repository: MediaRepository
 ) : ViewModel() {
 
-    val session: StateFlow<AuthSession> = authSessionManager.sessionFlow.stateIn(
+    val session: StateFlow<AuthSession?> = authSessionManager.sessionFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
-        initialValue = AuthSession()
+        initialValue = null
     )
 
     private val _uiState = MutableStateFlow(AuthUiState())

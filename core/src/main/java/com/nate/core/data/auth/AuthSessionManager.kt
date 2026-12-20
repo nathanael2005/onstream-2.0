@@ -18,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -71,6 +73,8 @@ class AuthSessionManager @Inject constructor(
         val REFRESH_TOKEN = stringPreferencesKey("refresh_token")
         val EXPIRES_AT_SEC = longPreferencesKey("expires_at_sec")
     }
+
+    private val refreshMutex = Mutex()
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -264,43 +268,46 @@ class AuthSessionManager @Inject constructor(
     }
 
     private suspend fun getValidAuth(): Pair<String, String>? = withContext(Dispatchers.IO) {
-        val current = getCurrentSession()
-        if (!current.isSignedIn) return@withContext null
+        refreshMutex.withLock {
+            val current = getCurrentSession()
+            if (!current.isSignedIn) return@withLock null
 
-        val nowSec = System.currentTimeMillis() / 1000L
-        if (current.accessToken.isNotBlank() && current.expiresAtSec > nowSec + 60L) {
-            return@withContext current.userId to current.accessToken
-        }
-
-        // Auto-refresh expired token so user stays signed in forever until manual Sign Out
-        return@withContext try {
-            val payload = JSONObject()
-                .put("refresh_token", current.refreshToken)
-                .toString()
-            val req = Request.Builder()
-                .url("$SUPABASE_URL/auth/v1/token?grant_type=refresh_token")
-                .header("apikey", SUPABASE_API_KEY)
-                .header("Content-Type", "application/json")
-                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    AppLogger.w("AUTH", "Token refresh failed HTTP ${resp.code}")
-                    return@withContext null
-                }
-                val refreshed = parseAndSaveSession(resp.body?.string().orEmpty(), current.email)
-                if (refreshed != null) refreshed.userId to refreshed.accessToken else null
+            val nowSec = System.currentTimeMillis() / 1000L
+            if (current.accessToken.isNotBlank() && current.expiresAtSec > nowSec + 60L) {
+                return@withLock current.userId to current.accessToken
             }
-        } catch (e: Exception) {
-            AppLogger.w("AUTH", "Token refresh error: ${e.message}")
-            null
+
+            // Auto-refresh expired token so user stays signed in forever until manual Sign Out.
+            // Mutex prevents parallel sync calls from racing on Supabase's rotating refresh token.
+            return@withLock try {
+                val payload = JSONObject()
+                    .put("refresh_token", current.refreshToken)
+                    .toString()
+                val req = Request.Builder()
+                    .url("$SUPABASE_URL/auth/v1/token?grant_type=refresh_token")
+                    .header("apikey", SUPABASE_API_KEY)
+                    .header("Content-Type", "application/json")
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        AppLogger.w("AUTH", "Token refresh failed HTTP ${resp.code}")
+                        return@withLock null
+                    }
+                    val refreshed = parseAndSaveSession(resp.body?.string().orEmpty(), current.email)
+                    if (refreshed != null) refreshed.userId to refreshed.accessToken else null
+                }
+            } catch (e: Exception) {
+                AppLogger.w("AUTH", "Token refresh error: ${e.message}")
+                null
+            }
         }
     }
 
     // ── Cloud Sync: Watch History ──────────────────────────────────────────────
 
-    suspend fun fetchWatchHistory(): List<WatchHistory> = withContext(Dispatchers.IO) {
-        val (userId, token) = getValidAuth() ?: return@withContext emptyList()
+    suspend fun fetchWatchHistory(): List<WatchHistory>? = withContext(Dispatchers.IO) {
+        val (userId, token) = getValidAuth() ?: return@withContext null
         runCatching {
             val req = Request.Builder()
                 .url("$SUPABASE_URL/rest/v1/natitv_watch_history?user_id=eq.$userId&order=last_watched_time.desc")
@@ -309,7 +316,7 @@ class AuthSessionManager @Inject constructor(
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
+                if (!resp.isSuccessful) return@use null
                 val arr = JSONArray(resp.body?.string().orEmpty())
                 (0 until arr.length()).mapNotNull { idx ->
                     val o = arr.optJSONObject(idx) ?: return@mapNotNull null
@@ -323,7 +330,7 @@ class AuthSessionManager @Inject constructor(
                     )
                 }
             }
-        }.getOrDefault(emptyList())
+        }.getOrNull()
     }
 
     suspend fun upsertWatchHistory(item: WatchHistory) = withContext(Dispatchers.IO) {
@@ -378,8 +385,8 @@ class AuthSessionManager @Inject constructor(
 
     // ── Cloud Sync: Favorites (My List) ────────────────────────────────────────
 
-    suspend fun fetchFavorites(): List<Favorite> = withContext(Dispatchers.IO) {
-        val (userId, token) = getValidAuth() ?: return@withContext emptyList()
+    suspend fun fetchFavorites(): List<Favorite>? = withContext(Dispatchers.IO) {
+        val (userId, token) = getValidAuth() ?: return@withContext null
         runCatching {
             val req = Request.Builder()
                 .url("$SUPABASE_URL/rest/v1/natitv_favorites?user_id=eq.$userId&order=added_at.desc")
@@ -388,7 +395,7 @@ class AuthSessionManager @Inject constructor(
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
+                if (!resp.isSuccessful) return@use null
                 val arr = JSONArray(resp.body?.string().orEmpty())
                 (0 until arr.length()).mapNotNull { idx ->
                     val o = arr.optJSONObject(idx) ?: return@mapNotNull null
@@ -401,7 +408,7 @@ class AuthSessionManager @Inject constructor(
                     )
                 }
             }
-        }.getOrDefault(emptyList())
+        }.getOrNull()
     }
 
     suspend fun upsertFavorite(item: Favorite) = withContext(Dispatchers.IO) {
@@ -442,8 +449,8 @@ class AuthSessionManager @Inject constructor(
 
     // ── Cloud Sync: Playback Resume ────────────────────────────────────────────
 
-    suspend fun fetchAllPlaybackResumes(): List<PlaybackResume> = withContext(Dispatchers.IO) {
-        val (userId, token) = getValidAuth() ?: return@withContext emptyList()
+    suspend fun fetchAllPlaybackResumes(): List<PlaybackResume>? = withContext(Dispatchers.IO) {
+        val (userId, token) = getValidAuth() ?: return@withContext null
         runCatching {
             val req = Request.Builder()
                 .url("$SUPABASE_URL/rest/v1/natitv_playback_resume?user_id=eq.$userId&order=updated_at.desc")
@@ -452,7 +459,7 @@ class AuthSessionManager @Inject constructor(
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
+                if (!resp.isSuccessful) return@use null
                 val arr = JSONArray(resp.body?.string().orEmpty())
                 (0 until arr.length()).mapNotNull { idx ->
                     val o = arr.optJSONObject(idx) ?: return@mapNotNull null
@@ -466,7 +473,7 @@ class AuthSessionManager @Inject constructor(
                     )
                 }
             }
-        }.getOrDefault(emptyList())
+        }.getOrNull()
     }
 
     suspend fun upsertPlaybackResume(item: PlaybackResume) = withContext(Dispatchers.IO) {

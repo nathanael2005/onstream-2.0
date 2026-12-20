@@ -85,14 +85,15 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize()
                 ) {
                     var isSplashDone by remember { mutableStateOf(false) }
-                    val authSession by authViewModel.session.collectAsState()
+                    val authSessionOrNull by authViewModel.session.collectAsState()
+                    val authSession = authSessionOrNull ?: com.nate.core.data.auth.AuthSession()
                     var forceShowAuth by remember { mutableStateOf(false) }
 
                     LaunchedEffect(Unit) {
                         authViewModel.syncSessionOnLaunch()
                     }
 
-                    if (!isSplashDone) {
+                    if (!isSplashDone || authSessionOrNull == null) {
                         SplashScreen(
                             onSplashFinished = {
                                 isSplashDone = true

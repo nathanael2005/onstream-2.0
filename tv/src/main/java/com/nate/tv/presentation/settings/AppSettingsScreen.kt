@@ -135,17 +135,36 @@ fun AppSettingsScreen(
             item {
                 SettingsSectionHeader(
                     icon = Icons.Outlined.PersonOutline,
-                    title = "Account & Private Sync"
+                    title = "Account & Sign In"
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                SettingsOptionRow(
-                    label = if (!accountEmail.isNullOrBlank()) "Signed in: $accountEmail" else "Guest Mode (not saved across sessions)",
-                    value = if (!accountEmail.isNullOrBlank()) "Sign Out" else "Sign In",
-                    drawerFocusRequester = drawerFocusRequester,
-                    onClick = {
-                        if (!accountEmail.isNullOrBlank()) onSignOut() else onOpenSignIn()
+                val signedIn = !accountEmail.isNullOrBlank()
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingsOptionRow(
+                        label = if (signedIn) "Account: $accountEmail" else "Status: Guest Mode",
+                        value = if (signedIn) "Signed In (Synced)" else "Not Signed In",
+                        drawerFocusRequester = drawerFocusRequester,
+                        modifier = Modifier.focusRequester(contentFocusRequester),
+                        onClick = {
+                            if (signedIn) onSignOut() else onOpenSignIn()
+                        }
+                    )
+                    if (signedIn) {
+                        SettingsOptionRow(
+                            label = "Sign Out of Account",
+                            value = "Sign Out",
+                            drawerFocusRequester = drawerFocusRequester,
+                            onClick = onSignOut
+                        )
+                    } else {
+                        SettingsOptionRow(
+                            label = "Sign In or Create Account",
+                            value = "Sign In",
+                            drawerFocusRequester = drawerFocusRequester,
+                            onClick = onOpenSignIn
+                        )
                     }
-                )
+                }
             }
 
             // 1. App Theme Accent Picker
@@ -166,11 +185,7 @@ fun AppSettingsScreen(
                                 val isSelected = settings.appThemeColor == themeName
                                 var isFocused by remember { mutableStateOf(false) }
 
-                                val cardMod = if (rowIdx == 0 && idx == 0) {
-                                    Modifier
-                                        .focusRequester(contentFocusRequester)
-                                        .focusProperties { left = drawerFocusRequester }
-                                } else if (idx == 0) {
+                                val cardMod = if (idx == 0) {
                                     Modifier.focusProperties { left = drawerFocusRequester }
                                 } else {
                                     Modifier
@@ -457,13 +472,14 @@ private fun SettingsOptionRow(
     label: String,
     value: String,
     drawerFocusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val palette = LocalAccentPalette.current
     var isFocused by remember { mutableStateOf(false) }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(if (isFocused) Color.White.copy(alpha = 0.16f) else palette.railSurface)
