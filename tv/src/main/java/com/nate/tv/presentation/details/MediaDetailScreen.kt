@@ -72,6 +72,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.nate.core.domain.model.EpisodeItem
 import com.nate.core.domain.model.MediaItem
+import com.nate.tv.ui.components.AnimatedIconSwap
 import com.nate.tv.ui.components.TvCircularProgressIndicator
 import com.nate.tv.ui.theme.LocalAccentPalette
 
@@ -620,11 +621,11 @@ private fun DetailActionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Icon(
-            imageVector = icon,
+        AnimatedIconSwap(
+            icon = icon,
             contentDescription = label,
             tint = if (isFocused) Color(0xFF0A0D12) else Color.White,
-            modifier = Modifier.size(20.dp)
+            iconSize = 20.dp
         )
         Text(
             text = label,

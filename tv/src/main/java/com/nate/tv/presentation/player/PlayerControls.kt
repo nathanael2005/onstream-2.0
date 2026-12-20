@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import com.nate.tv.ui.components.AnimatedIconSwap
 import com.nate.tv.ui.theme.LocalAccentPalette
 
 /**
@@ -404,11 +405,11 @@ fun PlayerControls(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    AnimatedIconSwap(
+                        icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         contentDescription = if (isPlaying) "Pause" else "Play",
                         tint = if (isPlayFocused) palette.accent else Color.White,
-                        modifier = Modifier.size(38.dp)
+                        iconSize = 38.dp
                     )
                 }
 

@@ -1,6 +1,10 @@
 package com.nate.tv.presentation.player
 
 import android.view.KeyEvent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -58,7 +62,9 @@ fun EpisodesSheetDialog(
 ) {
     val palette = LocalAccentPalette.current
     val firstFocus = remember { FocusRequester() }
+    var drawerVisible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
+        drawerVisible = true
         try {
             firstFocus.requestFocus()
         } catch (_: Exception) {}
@@ -68,19 +74,26 @@ fun EpisodesSheetDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        // Right-aligned vertical drawer inside Player
+        // Right-aligned vertical drawer with origin-aware slide-in
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.CenterEnd
         ) {
-            Box(
-                modifier = Modifier
-                    .width(420.dp)
-                    .fillMaxHeight()
-                    .background(palette.railSurface.copy(alpha = 0.97f))
-                    .border(1.dp, Color.White.copy(alpha = 0.10f))
-                    .padding(horizontal = 20.dp, vertical = 24.dp)
+            AnimatedVisibility(
+                visible = drawerVisible,
+                enter = slideInHorizontally(
+                    initialOffsetX = { it },
+                    animationSpec = tween(durationMillis = 220)
+                ) + fadeIn(tween(180))
             ) {
+                Box(
+                    modifier = Modifier
+                        .width(420.dp)
+                        .fillMaxHeight()
+                        .background(palette.railSurface.copy(alpha = 0.97f))
+                        .border(1.dp, Color.White.copy(alpha = 0.10f))
+                        .padding(horizontal = 20.dp, vertical = 24.dp)
+                ) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -197,6 +210,7 @@ fun EpisodesSheetDialog(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

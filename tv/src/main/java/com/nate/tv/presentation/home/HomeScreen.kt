@@ -42,9 +42,9 @@ import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import com.nate.core.domain.model.MediaItem
+import com.nate.tv.ui.components.CatalogSkeletonScreen
 import com.nate.tv.ui.components.HeroBanner
 import com.nate.tv.ui.components.MovieCard
-import com.nate.tv.ui.components.TvCircularProgressIndicator
 import com.nate.tv.ui.theme.LocalAccentPalette
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -67,12 +67,7 @@ fun HomeScreen(
     ) {
         when (val state = uiState) {
             is HomeUiState.Loading -> {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    TvCircularProgressIndicator(color = palette.accent)
-                }
+                CatalogSkeletonScreen()
             }
             is HomeUiState.Error -> {
                 Column(

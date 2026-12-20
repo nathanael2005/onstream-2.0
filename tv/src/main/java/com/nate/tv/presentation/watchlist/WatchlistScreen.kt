@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import com.nate.core.domain.model.MediaItem
+import com.nate.tv.ui.components.GlidingFilterTabs
 import com.nate.tv.ui.components.MovieCard
 import com.nate.tv.ui.components.TvCircularProgressIndicator
 import com.nate.tv.ui.theme.LocalAccentPalette
@@ -156,46 +157,11 @@ fun WatchlistScreen(
                                 fontWeight = FontWeight.Bold
                             )
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                listOf("All", "Movies", "TV Series").forEach { filter ->
-                                    val isSelected = selectedFilter == filter
-                                    var isFocused by remember { mutableStateOf(false) }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(
-                                                when {
-                                                    isFocused -> palette.accent
-                                                    isSelected -> palette.accentDim
-                                                    else -> palette.railSurface
-                                                }
-                                            )
-                                            .border(
-                                                width = if (isFocused) 2.dp else 1.dp,
-                                                color = when {
-                                                    isFocused -> Color.White
-                                                    isSelected -> palette.accent
-                                                    else -> Color.White.copy(alpha = 0.12f)
-                                                },
-                                                shape = RoundedCornerShape(8.dp)
-                                            )
-                                            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
-                                            .clickable { selectedFilter = filter }
-                                            .padding(horizontal = 14.dp, vertical = 7.dp)
-                                    ) {
-                                        Text(
-                                            text = filter,
-                                            color = when {
-                                                isFocused -> palette.onAccent
-                                                isSelected -> palette.accent
-                                                else -> Color(0xFFD1D5DB)
-                                            },
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
+                            GlidingFilterTabs(
+                                options = listOf("All", "Movies", "TV Series"),
+                                selectedOption = selectedFilter,
+                                onSelect = { selectedFilter = it }
+                            )
                         }
 
                         LazyVerticalGrid(
