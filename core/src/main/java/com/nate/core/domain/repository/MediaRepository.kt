@@ -51,4 +51,8 @@ interface MediaRepository {
     suspend fun getLatestPlaybackResume(tmdbId: String): PlaybackResume?
     suspend fun savePlaybackResume(item: PlaybackResume)
     suspend fun deletePlaybackResume(tmdbId: String, season: Int, episode: Int)
+
+    // Account Isolation & Cloud Sync
+    suspend fun clearLocalUserData()
+    suspend fun pullCloudUserData()
 }

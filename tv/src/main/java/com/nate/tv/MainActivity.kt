@@ -22,6 +22,8 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import com.nate.core.data.local.PlayerPreferences
 import com.nate.core.data.local.PlayerSettings
+import com.nate.tv.presentation.auth.AuthScreen
+import com.nate.tv.presentation.auth.AuthViewModel
 import com.nate.tv.presentation.details.MediaDetailScreen
 import com.nate.tv.presentation.details.MediaDetailViewModel
 import com.nate.tv.presentation.home.HomeScreen
@@ -67,6 +69,7 @@ class MainActivity : ComponentActivity() {
     private val watchlistViewModel: WatchlistViewModel by viewModels()
     private val detailViewModel: MediaDetailViewModel by viewModels()
     private val playerViewModel: PlayerViewModel by viewModels()
+    private val authViewModel: AuthViewModel by viewModels()
 
     @OptIn(ExperimentalTvMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -79,11 +82,24 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize()
                 ) {
                     var isSplashDone by remember { mutableStateOf(false) }
+                    val authSession by authViewModel.session.collectAsState()
+                    var forceShowAuth by remember { mutableStateOf(false) }
+
+                    LaunchedEffect(Unit) {
+                        authViewModel.syncSessionOnLaunch()
+                    }
 
                     if (!isSplashDone) {
                         SplashScreen(
                             onSplashFinished = {
                                 isSplashDone = true
+                            }
+                        )
+                    } else if (!authSession.hasChosenMode || forceShowAuth) {
+                        AuthScreen(
+                            viewModel = authViewModel,
+                            onAuthenticated = {
+                                forceShowAuth = false
                             }
                         )
                     } else {
@@ -241,7 +257,17 @@ class MainActivity : ComponentActivity() {
                                         )
                                         "settings" -> AppSettingsScreen(
                                             drawerFocusRequester = drawerFocusRequester,
-                                            contentFocusRequester = contentFocusRequester
+                                            contentFocusRequester = contentFocusRequester,
+                                            accountEmail = if (authSession.isSignedIn) authSession.email else null,
+                                            isGuest = authSession.isGuest,
+                                            onSignOut = {
+                                                authViewModel.signOut {
+                                                    forceShowAuth = true
+                                                }
+                                            },
+                                            onOpenSignIn = {
+                                                forceShowAuth = true
+                                            }
                                         )
                                     }
                                 }

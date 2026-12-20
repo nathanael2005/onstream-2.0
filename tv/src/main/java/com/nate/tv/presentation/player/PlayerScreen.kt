@@ -95,6 +95,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import android.media.audiofx.LoudnessEnhancer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -623,18 +624,24 @@ fun PlayerScreen(
                     val dataSourceFactory = DefaultDataSource.Factory(context, okHttpDataSourceFactory)
                     val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
 
-                    // Tuned buffer control for 1GB RAM Android TV hardware
+                    // Tuned buffer & initial bandwidth estimate for crisp 1080p HD on 1GB RAM Android TV
                     val loadControl = DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(8000, 22000, 1500, 2500)
+                        .setBufferDurationsMs(12000, 30000, 2000, 3500)
                         .setPrioritizeTimeOverSizeThresholds(true)
                         .setBackBuffer(5000, true)
+                        .build()
+
+                    val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
+                        .setInitialBitrateEstimate(10_000_000L) // Start in HD (10 Mbps) instead of 360p/480p
                         .build()
 
                     val trackSelector = DefaultTrackSelector(context).apply {
                         setParameters(
                             buildUponParameters()
                                 .clearVideoSizeConstraints()
-                                .setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
+                                .setForceHighestSupportedBitrate(true)
+                                .setExceedVideoConstraintsIfNecessary(false)
+                                .setExceedRendererCapabilitiesIfNecessary(false)
                                 .setMaxAudioBitrate(Int.MAX_VALUE)
                                 .setMaxAudioChannelCount(8)
                                 .setPreferredAudioLanguage("en")
@@ -652,6 +659,7 @@ fun PlayerScreen(
                     ExoPlayer.Builder(context, renderersFactory)
                         .setMediaSourceFactory(mediaSourceFactory)
                         .setTrackSelector(trackSelector)
+                        .setBandwidthMeter(bandwidthMeter)
                         .setLoadControl(loadControl)
                         .setAudioAttributes(audioAttributes, true)
                         .setHandleAudioBecomingNoisy(true)
@@ -846,9 +854,7 @@ fun PlayerScreen(
                             dynamicVideoTracks = vidTracks
                                 .sortedWith(compareByDescending<VideoQualityTrack> { it.height }.thenByDescending { it.bitrateBps })
                                 .distinctBy { "${it.height}_${it.bitrateBps / 100_000}" }
-                            if (!currentQuality.contains("Auto", ignoreCase = true)) {
-                                applyQualityLock(exoPlayer, currentQuality)
-                            }
+                            applyQualityLock(exoPlayer, currentQuality)
                             AppLogger.player("Tracks updated: ${subTracks.size} subtitles, ${audTracks.size} audio, ${dynamicVideoTracks.size} video variants")
                         }
 
@@ -1785,13 +1791,16 @@ private fun applyQualityLock(exoPlayer: ExoPlayer, quality: String) {
     val builder = exoPlayer.trackSelectionParameters.buildUpon()
         .clearVideoSizeConstraints()
     if (quality.contains("Auto", ignoreCase = true)) {
+        // Pick the sharpest, highest-bitrate video rendition the TV hardware decoder supports
         builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .setForceHighestSupportedBitrate(true)
     } else {
+        builder.setForceHighestSupportedBitrate(false)
         val targetH = when {
             quality.contains("1080") -> 1080
             quality.contains("720") -> 720
             quality.contains("480") -> 480
-            else -> 720
+            else -> 1080
         }
         val targetW = when (targetH) {
             1080 -> 1920
@@ -1801,6 +1810,7 @@ private fun applyQualityLock(exoPlayer: ExoPlayer, quality: String) {
         var bestGroup: androidx.media3.common.TrackGroup? = null
         var bestIdx = -1
         var bestDiff = Int.MAX_VALUE
+        var bestBitrate = -1
         for (group in exoPlayer.currentTracks.groups) {
             if (group.type == C.TRACK_TYPE_VIDEO) {
                 for (i in 0 until group.length) {
@@ -1810,8 +1820,11 @@ private fun applyQualityLock(exoPlayer: ExoPlayer, quality: String) {
                     val diffH = if (fmt.height > 0) kotlin.math.abs(fmt.height - targetH) else Int.MAX_VALUE
                     val diffW = if (fmt.width > 0) kotlin.math.abs(fmt.width - targetW) else Int.MAX_VALUE
                     val diff = minOf(diffH, diffW)
-                    if (diff < bestDiff) {
+                    val br = fmt.bitrate.coerceAtLeast(0)
+                    // Tie-break by HIGHEST bitrate so crisp 1080p always beats low-bitrate 1080p
+                    if (diff < bestDiff || (diff == bestDiff && br > bestBitrate)) {
                         bestDiff = diff
+                        bestBitrate = br
                         bestGroup = group.mediaTrackGroup
                         bestIdx = i
                     }

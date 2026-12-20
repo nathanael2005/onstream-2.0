@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Subtitles
@@ -65,7 +66,11 @@ import kotlinx.coroutines.launch
 @Composable
 fun AppSettingsScreen(
     drawerFocusRequester: FocusRequester,
-    contentFocusRequester: FocusRequester
+    contentFocusRequester: FocusRequester,
+    accountEmail: String? = null,
+    isGuest: Boolean = false,
+    onSignOut: () -> Unit = {},
+    onOpenSignIn: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { PlayerPreferences(context.applicationContext) }
@@ -126,6 +131,23 @@ fun AppSettingsScreen(
             contentPadding = PaddingValues(bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
+            // 0. Account & Private Sync
+            item {
+                SettingsSectionHeader(
+                    icon = Icons.Outlined.PersonOutline,
+                    title = "Account & Private Sync"
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                SettingsOptionRow(
+                    label = if (!accountEmail.isNullOrBlank()) "Signed in: $accountEmail" else "Guest Mode (not saved across sessions)",
+                    value = if (!accountEmail.isNullOrBlank()) "Sign Out" else "Sign In",
+                    drawerFocusRequester = drawerFocusRequester,
+                    onClick = {
+                        if (!accountEmail.isNullOrBlank()) onSignOut() else onOpenSignIn()
+                    }
+                )
+            }
+
             // 1. App Theme Accent Picker
             item {
                 SettingsSectionHeader(

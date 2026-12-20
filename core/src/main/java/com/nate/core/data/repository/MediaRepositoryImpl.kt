@@ -1,6 +1,7 @@
 package com.nate.core.data.repository
 
 import com.nate.core.data.api.MediaApiService
+import com.nate.core.data.auth.AuthSessionManager
 import com.nate.core.data.local.FavoriteEntity
 import com.nate.core.data.local.FavoritesDao
 import com.nate.core.data.local.PlaybackResumeDao
@@ -29,7 +30,8 @@ class MediaRepositoryImpl @Inject constructor(
     private val apiService: MediaApiService,
     private val watchHistoryDao: WatchHistoryDao,
     private val favoritesDao: FavoritesDao,
-    private val playbackResumeDao: PlaybackResumeDao
+    private val playbackResumeDao: PlaybackResumeDao,
+    private val authSessionManager: AuthSessionManager? = null
 ) : MediaRepository {
 
     // Network API Calls
@@ -342,14 +344,23 @@ class MediaRepositoryImpl @Inject constructor(
 
     override suspend fun saveWatchHistory(item: WatchHistory) = withContext(Dispatchers.IO) {
         watchHistoryDao.insertWatchHistory(WatchHistoryEntity.fromDomain(item))
+        if (authSessionManager?.getCurrentSession()?.isSignedIn == true) {
+            authSessionManager.upsertWatchHistory(item)
+        }
     }
 
     override suspend fun deleteWatchHistory(tmdbId: String) = withContext(Dispatchers.IO) {
         watchHistoryDao.deleteWatchHistory(tmdbId)
+        if (authSessionManager?.getCurrentSession()?.isSignedIn == true) {
+            authSessionManager.deleteWatchHistory(tmdbId)
+        }
     }
 
     override suspend fun clearWatchHistory() = withContext(Dispatchers.IO) {
         watchHistoryDao.clearWatchHistory()
+        if (authSessionManager?.getCurrentSession()?.isSignedIn == true) {
+            authSessionManager.clearWatchHistory()
+        }
     }
 
     // Local Favorites
@@ -365,10 +376,16 @@ class MediaRepositoryImpl @Inject constructor(
 
     override suspend fun saveFavorite(item: Favorite) = withContext(Dispatchers.IO) {
         favoritesDao.insertFavorite(FavoriteEntity.fromDomain(item))
+        if (authSessionManager?.getCurrentSession()?.isSignedIn == true) {
+            authSessionManager.upsertFavorite(item)
+        }
     }
 
     override suspend fun deleteFavorite(tmdbId: String) = withContext(Dispatchers.IO) {
         favoritesDao.deleteFavorite(tmdbId)
+        if (authSessionManager?.getCurrentSession()?.isSignedIn == true) {
+            authSessionManager.deleteFavorite(tmdbId)
+        }
     }
 
     // Local Playback Resume
@@ -389,10 +406,46 @@ class MediaRepositoryImpl @Inject constructor(
 
     override suspend fun savePlaybackResume(item: PlaybackResume) = withContext(Dispatchers.IO) {
         playbackResumeDao.insertPlaybackResume(PlaybackResumeEntity.fromDomain(item))
+        if (authSessionManager?.getCurrentSession()?.isSignedIn == true) {
+            authSessionManager.upsertPlaybackResume(item)
+        }
     }
 
     override suspend fun deletePlaybackResume(tmdbId: String, season: Int, episode: Int) = withContext(Dispatchers.IO) {
         val compositeId = PlaybackResumeEntity.buildId(tmdbId, season, episode)
         playbackResumeDao.deletePlaybackResumeById(compositeId)
+        if (authSessionManager?.getCurrentSession()?.isSignedIn == true) {
+            authSessionManager.deletePlaybackResume(tmdbId, season, episode)
+        }
+    }
+
+    // Account Isolation & Cloud Sync
+    override suspend fun clearLocalUserData() = withContext(Dispatchers.IO) {
+        watchHistoryDao.clearWatchHistory()
+        favoritesDao.clearAll()
+        playbackResumeDao.clearAll()
+    }
+
+    override suspend fun pullCloudUserData() = withContext(Dispatchers.IO) {
+        val auth = authSessionManager ?: return@withContext
+        if (!auth.getCurrentSession().isSignedIn) return@withContext
+
+        coroutineScope {
+            val historyDeferred = async { auth.fetchWatchHistory() }
+            val favoritesDeferred = async { auth.fetchFavorites() }
+            val resumesDeferred = async { auth.fetchAllPlaybackResumes() }
+
+            val history = historyDeferred.await()
+            val favorites = favoritesDeferred.await()
+            val resumes = resumesDeferred.await()
+
+            watchHistoryDao.clearWatchHistory()
+            favoritesDao.clearAll()
+            playbackResumeDao.clearAll()
+
+            history.forEach { watchHistoryDao.insertWatchHistory(WatchHistoryEntity.fromDomain(it)) }
+            favorites.forEach { favoritesDao.insertFavorite(FavoriteEntity.fromDomain(it)) }
+            resumes.forEach { playbackResumeDao.insertPlaybackResume(PlaybackResumeEntity.fromDomain(it)) }
+        }
     }
 }
