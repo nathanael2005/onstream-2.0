@@ -5,8 +5,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -16,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
+import com.nate.core.data.local.PlayerPreferences
+import com.nate.core.data.local.PlayerSettings
 import com.nate.tv.presentation.details.MediaDetailScreen
 import com.nate.tv.presentation.details.MediaDetailViewModel
 import com.nate.tv.presentation.home.HomeScreen
@@ -26,6 +32,7 @@ import com.nate.tv.presentation.player.PlayerScreen
 import com.nate.tv.presentation.player.PlayerViewModel
 import com.nate.tv.presentation.search.SearchScreen
 import com.nate.tv.presentation.search.SearchViewModel
+import com.nate.tv.presentation.settings.AppSettingsScreen
 import com.nate.tv.presentation.tvshows.TvShowsScreen
 import com.nate.tv.presentation.tvshows.TvShowsViewModel
 import com.nate.tv.presentation.watchlist.WatchlistScreen
@@ -33,6 +40,9 @@ import com.nate.tv.presentation.watchlist.WatchlistViewModel
 import com.nate.tv.presentation.splash.SplashScreen
 import com.nate.tv.ui.navigation.TvNavigationShell
 import com.nate.tv.ui.theme.OnStreamTvTheme
+import com.nate.tv.updater.AppUpdateInfo
+import com.nate.tv.updater.AppUpdater
+import com.nate.tv.updater.UpdateDialog
 import dagger.hilt.android.AndroidEntryPoint
 
 sealed class ScreenNav {
@@ -62,7 +72,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            OnStreamTvTheme {
+            val prefs = remember { PlayerPreferences(applicationContext) }
+            val appSettings by prefs.settingsFlow.collectAsState(initial = PlayerSettings())
+            OnStreamTvTheme(themeColorName = appSettings.appThemeColor) {
                 Surface(
                     modifier = Modifier.fillMaxSize()
                 ) {
@@ -94,6 +106,18 @@ class MainActivity : ComponentActivity() {
 
                         var lastBackPressTime by remember { mutableStateOf(0L) }
                         val context = androidx.compose.ui.platform.LocalContext.current
+                        var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+
+                        LaunchedEffect(Unit) {
+                            availableUpdate = AppUpdater.checkForUpdate(BuildConfig.VERSION_CODE)
+                        }
+
+                        availableUpdate?.let { update ->
+                            UpdateDialog(
+                                updateInfo = update,
+                                onDismiss = { availableUpdate = null }
+                            )
+                        }
 
                         fun navigateBack() {
                             if (backStack.size > 1) {
@@ -138,13 +162,7 @@ class MainActivity : ComponentActivity() {
                                 onPlayClick = { id, type, s, ep ->
                                     backStack.add(ScreenNav.Player(id, type, s, ep))
                                 },
-                                onSimilarClick = { item ->
-                                    if (backStack.isNotEmpty() && backStack.last() is ScreenNav.Details) {
-                                        backStack[backStack.lastIndex] = ScreenNav.Details(item.tmdbId, item.mediaType)
-                                    } else {
-                                        backStack.add(ScreenNav.Details(item.tmdbId, item.mediaType))
-                                    }
-                                },
+                                onSimilarClick = { _ -> },
                                 onBack = { navigateBack() }
                             )
                         }
@@ -164,54 +182,68 @@ class MainActivity : ComponentActivity() {
                                 drawerFocusRequester = drawerFocusRequester,
                                 contentFocusRequester = contentFocusRequester
                             ) {
-                                when (activeTab) {
-                                    "home" -> HomeScreen(
-                                        viewModel = homeViewModel,
-                                        onMediaClick = { mediaItem ->
-                                            backStack.add(ScreenNav.Details(mediaItem.tmdbId, mediaItem.mediaType))
-                                        },
-                                        onPlayClick = { mediaItem ->
-                                            val s = if (mediaItem.mediaType == "tv") 1 else null
-                                            val ep = if (mediaItem.mediaType == "tv") 1 else null
-                                            backStack.add(ScreenNav.Player(mediaItem.tmdbId, mediaItem.mediaType, s, ep))
-                                        },
-                                        contentFocusRequester = contentFocusRequester,
-                                        drawerFocusRequester = drawerFocusRequester
-                                    )
-                                    "movies" -> MoviesScreen(
-                                        viewModel = moviesViewModel,
-                                        onMediaClick = { mediaItem ->
-                                            backStack.add(ScreenNav.Details(mediaItem.tmdbId, "movie"))
-                                        },
-                                        onPlayClick = { mediaItem ->
-                                            backStack.add(ScreenNav.Player(mediaItem.tmdbId, "movie", null, null))
-                                        },
-                                        drawerFocusRequester = drawerFocusRequester
-                                    )
-                                    "tv_shows" -> TvShowsScreen(
-                                        viewModel = tvShowsViewModel,
-                                        onMediaClick = { mediaItem ->
-                                            backStack.add(ScreenNav.Details(mediaItem.tmdbId, "tv"))
-                                        },
-                                        onPlayClick = { mediaItem ->
-                                            backStack.add(ScreenNav.Player(mediaItem.tmdbId, "tv", 1, 1))
-                                        },
-                                        drawerFocusRequester = drawerFocusRequester
-                                    )
-                                    "search" -> SearchScreen(
-                                        viewModel = searchViewModel,
-                                        onMediaClick = { mediaItem ->
-                                            backStack.add(ScreenNav.Details(mediaItem.tmdbId, mediaItem.mediaType))
-                                        },
-                                        drawerFocusRequester = drawerFocusRequester
-                                    )
-                                    "watchlist" -> WatchlistScreen(
-                                        viewModel = watchlistViewModel,
-                                        onMediaClick = { mediaItem ->
-                                            backStack.add(ScreenNav.Details(mediaItem.tmdbId, mediaItem.mediaType))
-                                        },
-                                        drawerFocusRequester = drawerFocusRequester
-                                    )
+                                Crossfade(
+                                    targetState = activeTab,
+                                    animationSpec = tween(durationMillis = 150),
+                                    label = "TabCrossfade"
+                                ) { tab ->
+                                    when (tab) {
+                                        "home" -> HomeScreen(
+                                            viewModel = homeViewModel,
+                                            onMediaClick = { mediaItem ->
+                                                backStack.add(ScreenNav.Details(mediaItem.tmdbId, mediaItem.mediaType))
+                                            },
+                                            onPlayClick = { mediaItem ->
+                                                val s = if (mediaItem.mediaType == "tv") 1 else null
+                                                val ep = if (mediaItem.mediaType == "tv") 1 else null
+                                                backStack.add(ScreenNav.Player(mediaItem.tmdbId, mediaItem.mediaType, s, ep))
+                                            },
+                                            contentFocusRequester = contentFocusRequester,
+                                            drawerFocusRequester = drawerFocusRequester
+                                        )
+                                        "movies" -> MoviesScreen(
+                                            viewModel = moviesViewModel,
+                                            onMediaClick = { mediaItem ->
+                                                backStack.add(ScreenNav.Details(mediaItem.tmdbId, "movie"))
+                                            },
+                                            onPlayClick = { mediaItem ->
+                                                backStack.add(ScreenNav.Player(mediaItem.tmdbId, "movie", null, null))
+                                            },
+                                            drawerFocusRequester = drawerFocusRequester,
+                                            contentFocusRequester = contentFocusRequester
+                                        )
+                                        "tv_shows" -> TvShowsScreen(
+                                            viewModel = tvShowsViewModel,
+                                            onMediaClick = { mediaItem ->
+                                                backStack.add(ScreenNav.Details(mediaItem.tmdbId, "tv"))
+                                            },
+                                            onPlayClick = { mediaItem ->
+                                                backStack.add(ScreenNav.Player(mediaItem.tmdbId, "tv", 1, 1))
+                                            },
+                                            drawerFocusRequester = drawerFocusRequester,
+                                            contentFocusRequester = contentFocusRequester
+                                        )
+                                        "search" -> SearchScreen(
+                                            viewModel = searchViewModel,
+                                            onMediaClick = { mediaItem ->
+                                                backStack.add(ScreenNav.Details(mediaItem.tmdbId, mediaItem.mediaType))
+                                            },
+                                            drawerFocusRequester = drawerFocusRequester,
+                                            contentFocusRequester = contentFocusRequester
+                                        )
+                                        "watchlist" -> WatchlistScreen(
+                                            viewModel = watchlistViewModel,
+                                            onMediaClick = { mediaItem ->
+                                                backStack.add(ScreenNav.Details(mediaItem.tmdbId, mediaItem.mediaType))
+                                            },
+                                            drawerFocusRequester = drawerFocusRequester,
+                                            contentFocusRequester = contentFocusRequester
+                                        )
+                                        "settings" -> AppSettingsScreen(
+                                            drawerFocusRequester = drawerFocusRequester,
+                                            contentFocusRequester = contentFocusRequester
+                                        )
+                                    }
                                 }
                             }
                         }

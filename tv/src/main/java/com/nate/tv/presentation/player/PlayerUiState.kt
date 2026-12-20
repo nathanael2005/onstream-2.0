@@ -1,9 +1,7 @@
 package com.nate.tv.presentation.player
 
-import com.nate.core.domain.model.EpisodeItem
-import com.nate.core.domain.model.StreamLink
-import com.nate.core.domain.model.SubtitleLink
 import androidx.media3.common.TrackGroup
+import com.nate.core.domain.model.StreamLink
 
 sealed interface PlayerUiState {
     object Idle : PlayerUiState
@@ -38,6 +36,7 @@ sealed interface PlayerUiState {
         val embedUrl: String,
         val serverName: String,
         val availableEmbedServers: List<EmbedServerOption>,
+        val wrapInIframe: Boolean = false,
         val reason: String? = null
     ) : PlayerUiState
 
@@ -52,7 +51,8 @@ sealed interface PlayerUiState {
 data class EmbedServerOption(
     val serverId: String,
     val serverName: String,
-    val embedUrl: String
+    val embedUrl: String,
+    val wrapInIframe: Boolean = false
 )
 
 data class SubtitleTrack(
@@ -70,6 +70,17 @@ data class AudioTrack(
     val language: String,
     val isSelected: Boolean,
     val trackGroup: TrackGroup? = null,
-    val trackIndex: Int = -1
+    val trackIndex: Int = -1,
+    val detail: String? = null
 )
 
+data class VideoQualityTrack(
+    val label: String,
+    val description: String,
+    val width: Int,
+    val height: Int,
+    val bitrateBps: Int,
+    val isSelected: Boolean,
+    val trackGroup: TrackGroup,
+    val trackIndex: Int
+)

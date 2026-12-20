@@ -1,9 +1,15 @@
 package com.nate.tv.presentation.details
 
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,13 +21,24 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -36,23 +53,27 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
-import com.nate.core.common.theme.ThemeTokens
+import coil.request.ImageRequest
 import com.nate.core.domain.model.EpisodeItem
 import com.nate.core.domain.model.MediaItem
-import com.nate.tv.ui.components.EpisodeCard
-import com.nate.tv.ui.components.MovieCard
 import com.nate.tv.ui.components.TvCircularProgressIndicator
+import com.nate.tv.ui.theme.LocalAccentPalette
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -65,16 +86,35 @@ fun MediaDetailScreen(
     onBack: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val palette = LocalAccentPalette.current
+    val context = LocalContext.current
     val playButtonFocusRequester = remember { FocusRequester() }
+    val episodesFocusRequester = remember { FocusRequester() }
+    var showSeasonsPage by remember(tmdbId) { mutableStateOf(false) }
+
+    BackHandler(enabled = showSeasonsPage) {
+        showSeasonsPage = false
+    }
 
     LaunchedEffect(tmdbId, mediaType) {
         viewModel.loadDetail(tmdbId, mediaType)
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, tmdbId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshResume()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ThemeTokens.BackgroundBlack)
+            .background(palette.appBackground)
     ) {
         when (val state = uiState) {
             is MediaDetailUiState.Loading -> {
@@ -82,9 +122,10 @@ fun MediaDetailScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    TvCircularProgressIndicator(color = ThemeTokens.FocusGold)
+                    TvCircularProgressIndicator(color = palette.accent)
                 }
             }
+
             is MediaDetailUiState.Error -> {
                 Column(
                     modifier = Modifier.fillMaxSize(),
@@ -92,407 +133,664 @@ fun MediaDetailScreen(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = "Error: ${state.message}",
-                        color = Color.Red,
-                        fontSize = 18.sp
+                        text = state.message,
+                        color = Color(0xFFEF4444),
+                        fontSize = 16.sp
                     )
                     Spacer(modifier = Modifier.height(16.dp))
-                    Button(onClick = { viewModel.loadDetail(tmdbId, mediaType) }) {
-                        Text("Retry")
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(onClick = onBack) {
-                        Text("Back")
+                    Button(
+                        onClick = { viewModel.loadDetail(tmdbId, mediaType) },
+                        colors = ButtonDefaults.colors(
+                            containerColor = palette.accent,
+                            contentColor = palette.onAccent,
+                            focusedContainerColor = Color.White,
+                            focusedContentColor = Color.Black
+                        )
+                    ) {
+                        Text("Retry", fontWeight = FontWeight.Bold)
                     }
                 }
             }
+
             is MediaDetailUiState.Success -> {
                 val detail = state.detail
                 val item = detail.mediaItem
+                val isTv = item.mediaType == "tv"
+                val episodes = state.currentSeasonDetail?.episodes.orEmpty()
 
-                LaunchedEffect(state) {
-                    try {
-                        playButtonFocusRequester.requestFocus()
-                    } catch (_: Exception) {}
-                }
-
-                // Background Backdrop Image
-                AsyncImage(
-                    model = item.backdropPath ?: item.posterPath,
-                    contentDescription = item.title,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-
-                // Cinematic dark vignette overlay
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    ThemeTokens.BackgroundBlack.copy(alpha = 0.5f),
-                                    ThemeTokens.BackgroundBlack.copy(alpha = 0.88f),
-                                    ThemeTokens.BackgroundBlack
-                                )
-                            )
-                        )
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    ThemeTokens.BackgroundBlack.copy(alpha = 0.95f),
-                                    ThemeTokens.BackgroundBlack.copy(alpha = 0.7f),
-                                    Color.Transparent
-                                ),
-                                endX = 1400f
-                            )
-                        )
-                )
-
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(
-                            horizontal = ThemeTokens.TvSafeMarginHorizontal,
-                            vertical = ThemeTokens.TvSafeMarginVertical
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(24.dp)
-                ) {
-                    // 1. Back button header
-                    item {
-                        var backFocused by remember { mutableStateOf(false) }
-                        Button(
-                            onClick = onBack,
-                            modifier = Modifier.onFocusChanged { backFocused = it.isFocused },
-                            colors = ButtonDefaults.colors(
-                                containerColor = if (backFocused) ThemeTokens.FocusGold else Color.White.copy(alpha = 0.1f),
-                                contentColor = if (backFocused) Color.Black else ThemeTokens.TextWhite
-                            ),
-                            shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
-                        ) {
-                            Text("← Back", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        }
+                if (showSeasonsPage && isTv && detail.seasons.isNotEmpty()) {
+                    // Dedicated Full-Screen Seasons & Episodes Page
+                    LaunchedEffect(Unit) {
+                        try {
+                            episodesFocusRequester.requestFocus()
+                        } catch (_: Exception) {}
                     }
 
-                    // 2. Hero Detail Section
-                    item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(palette.appBackground)
+                            .padding(horizontal = 36.dp, vertical = 28.dp)
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(32.dp),
-                            verticalAlignment = Alignment.Top
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            // Poster Card
+                            var isBackFocused by remember { mutableStateOf(false) }
                             Box(
                                 modifier = Modifier
-                                    .width(180.dp)
-                                    .aspectRatio(2f / 3f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(14.dp))
-                                    .background(ThemeTokens.SurfaceDarkBlue)
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isBackFocused) palette.accent else palette.railSurface
+                                    )
+                                    .border(
+                                        width = 1.5.dp,
+                                        color = if (isBackFocused) palette.accent else Color.White.copy(alpha = 0.85f),
+                                        shape = CircleShape
+                                    )
+                                    .onFocusChanged { isBackFocused = it.isFocused || it.hasFocus }
+                                    .clickable { showSeasonsPage = false },
+                                contentAlignment = Alignment.Center
                             ) {
-                                AsyncImage(
-                                    model = item.posterPath,
-                                    contentDescription = item.title,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back to Details",
+                                    tint = if (isBackFocused) palette.onAccent else Color.White,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
 
-                            // Info Column
-                            Column(
-                                modifier = Modifier.weight(1f)
-                            ) {
+                            Column {
                                 Text(
                                     text = item.title,
-                                    color = ThemeTokens.TextWhite,
-                                    fontSize = 32.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    color = Color(0xFF9CA3AF),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
                                 )
+                                Text(
+                                    text = "Seasons & Episodes",
+                                    color = Color.White,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
 
-                                if (!detail.tagline.isNullOrEmpty()) {
+                        Spacer(modifier = Modifier.height(18.dp))
+
+                        // Season Selector Pills
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(detail.seasons, key = { it.seasonNumber }) { season ->
+                                val isSelected = season.seasonNumber == state.selectedSeason
+                                var isFocused by remember { mutableStateOf(false) }
+
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            when {
+                                                isFocused -> palette.accent
+                                                isSelected -> palette.accentDim
+                                                else -> palette.railSurface
+                                            }
+                                        )
+                                        .border(
+                                            width = if (isFocused) 2.dp else 1.dp,
+                                            color = when {
+                                                isFocused -> Color.White
+                                                isSelected -> palette.accent
+                                                else -> Color.White.copy(alpha = 0.12f)
+                                            },
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
+                                        .clickable { viewModel.selectSeason(season.seasonNumber) }
+                                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                                ) {
                                     Text(
-                                        text = "\"${detail.tagline}\"",
-                                        color = ThemeTokens.FocusGold,
+                                        text = "Season ${season.seasonNumber}",
+                                        color = when {
+                                            isFocused -> palette.onAccent
+                                            isSelected -> palette.accent
+                                            else -> Color.White
+                                        },
                                         fontSize = 14.sp,
-                                        fontStyle = FontStyle.Italic,
-                                        modifier = Modifier.padding(top = 4.dp)
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(18.dp))
+
+                        // Vertical Episode Rows filling the page
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 36.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            itemsIndexed(episodes, key = { _, ep -> "ep_${ep.id}" }) { index, episode ->
+                                val isResumeEp = state.resumePositionMs > 5000L &&
+                                    state.resumeSeason == episode.seasonNumber &&
+                                    state.resumeEpisode == episode.episodeNumber
+                                VerticalEpisodeRow(
+                                    episode = episode,
+                                    isResumeEpisode = isResumeEp,
+                                    modifier = if (index == 0) Modifier.focusRequester(episodesFocusRequester) else Modifier,
+                                    onClick = {
+                                        onPlayClick(
+                                            item.tmdbId,
+                                            "tv",
+                                            episode.seasonNumber,
+                                            episode.episodeNumber
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // 100% Full-Screen Reference Image 3 Details View (No seasons peeking below!)
+                    LaunchedEffect(Unit) {
+                        try {
+                            playButtonFocusRequester.requestFocus()
+                        } catch (_: Exception) {}
+                    }
+
+                    val backdropUrl = remember(item.backdropPath, item.posterPath) {
+                        val raw = item.backdropPath ?: item.posterPath
+                        when {
+                            raw != null && raw.contains("/original/") -> raw.replace("/original/", "/w1280/")
+                            raw != null && raw.contains("/w500/") -> raw.replace("/w500/", "/w1280/")
+                            raw != null && raw.contains("/w342/") -> raw.replace("/w342/", "/w1280/")
+                            else -> raw
+                        }
+                    }
+                    val backdropRequest = remember(backdropUrl, context) {
+                        ImageRequest.Builder(context)
+                            .data(backdropUrl)
+                            .size(1280, 720)
+                            .bitmapConfig(Bitmap.Config.ARGB_8888)
+                            .allowRgb565(false)
+                            .crossfade(false)
+                            .build()
+                    }
+
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AsyncImage(
+                            model = backdropRequest,
+                            contentDescription = item.title,
+                            modifier = Modifier.fillMaxSize(),
+                            alignment = Alignment.CenterEnd,
+                            contentScale = ContentScale.Crop
+                        )
+
+                        // Left-to-right obsidian fade
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0.0f to palette.railSurface,
+                                        0.30f to palette.railSurface.copy(alpha = 0.94f),
+                                        0.55f to palette.railSurface.copy(alpha = 0.45f),
+                                        1.0f to Color.Transparent
+                                    )
+                                )
+                        )
+
+                        // Bottom obsidian fade into metadata bar
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color.Transparent,
+                                        0.58f to Color.Transparent,
+                                        0.86f to palette.railSurface.copy(alpha = 0.88f),
+                                        1.0f to palette.footerSurface
+                                    )
+                                )
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = 28.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 36.dp)
+                            ) {
+                                // Top Row: Circular Back Button + Title
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    var isBackFocused by remember { mutableStateOf(false) }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isBackFocused) palette.accent
+                                                else Color.Black.copy(alpha = 0.4f)
+                                            )
+                                            .border(
+                                                width = 1.5.dp,
+                                                color = if (isBackFocused) palette.accent else Color.White.copy(alpha = 0.85f),
+                                                shape = CircleShape
+                                            )
+                                            .onFocusChanged { isBackFocused = it.isFocused || it.hasFocus }
+                                            .clickable(onClick = onBack),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Back",
+                                            tint = if (isBackFocused) palette.onAccent else Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+
+                                    Text(
+                                        text = item.title,
+                                        color = Color.White,
+                                        fontSize = 32.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
 
-                                // Metadata Badges
+                                // Metadata Row: HD • ★ 8.6 • 45m • 2023 • Genres
                                 Row(
+                                    modifier = Modifier.padding(start = 60.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    if (item.rating > 0.0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .background(ThemeTokens.FocusGold.copy(alpha = 0.2f), RoundedCornerShape(4.dp))
-                                                .border(1.dp, ThemeTokens.FocusGold, RoundedCornerShape(4.dp))
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(
-                                                text = "⭐ ${String.format("%.1f", item.rating)} TMDB",
-                                                color = ThemeTokens.FocusGold,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-
-                                    if (item.releaseYear.isNotEmpty()) {
-                                        Text(
-                                            text = item.releaseYear,
-                                            color = ThemeTokens.TextWhite,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-
-                                    if (detail.runtime != null) {
-                                        Text(
-                                            text = detail.runtime ?: "",
-                                            color = ThemeTokens.TextGrey,
-                                            fontSize = 13.sp
-                                        )
-                                    } else if (detail.numberOfSeasons > 0) {
-                                        Text(
-                                            text = "${detail.numberOfSeasons} Seasons",
-                                            color = ThemeTokens.TextGrey,
-                                            fontSize = 13.sp
-                                        )
-                                    }
-
                                     Box(
                                         modifier = Modifier
-                                            .background(ThemeTokens.SurfaceDarkBlue, RoundedCornerShape(4.dp))
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            .border(1.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(3.dp))
+                                            .padding(horizontal = 6.dp, vertical = 1.dp)
                                     ) {
                                         Text(
-                                            text = if (mediaType == "tv") "TV SERIES" else "MOVIE",
-                                            color = ThemeTokens.TextGrey,
+                                            text = "HD",
+                                            color = Color.White,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
-                                }
 
-                                // Genres
-                                if (detail.genres.isNotEmpty()) {
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        detail.genres.take(4).forEach { genre ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .background(Color.White.copy(alpha = 0.1f), RoundedCornerShape(4.dp))
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(
-                                                    text = genre,
-                                                    color = ThemeTokens.TextGrey,
-                                                    fontSize = 11.sp
-                                                )
-                                            }
-                                        }
+                                    if (item.rating > 0.0) {
+                                        Text(
+                                            text = "•  ★ ${String.format("%.1f", item.rating)}",
+                                            color = palette.accent,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+
+                                    detail.runtime?.let { rt ->
+                                        Text(
+                                            text = "•  $rt",
+                                            color = Color(0xFFE5E7EB),
+                                            fontSize = 14.sp
+                                        )
+                                    }
+
+                                    if (item.releaseYear.isNotEmpty()) {
+                                        Text(
+                                            text = "•  ${item.releaseYear}",
+                                            color = Color(0xFFE5E7EB),
+                                            fontSize = 14.sp
+                                        )
+                                    }
+
+                                    if (detail.genres.isNotEmpty()) {
+                                        Text(
+                                            text = "•  ${detail.genres.take(3).joinToString(", ")}",
+                                            color = Color(0xFFD1D5DB),
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(14.dp))
+                                if (item.overview.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    Text(
+                                        text = item.overview,
+                                        color = Color(0xFFD1D5DB),
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .padding(start = 60.dp)
+                                            .fillMaxWidth(0.50f)
+                                    )
+                                }
 
-                                // Overview
-                                Text(
-                                    text = item.overview.ifEmpty { "No description available." },
-                                    color = ThemeTokens.TextGrey,
-                                    fontSize = 13.sp,
-                                    lineHeight = 19.sp,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Spacer(modifier = Modifier.height(26.dp))
 
-                                Spacer(modifier = Modifier.height(20.dp))
-
-                                // Action Buttons
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                // Vertical Left Action Stack (exact match to Reference Image 3)
+                                Column(
+                                    modifier = Modifier
+                                        .padding(start = 60.dp)
+                                        .width(230.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    var playFocused by remember { mutableStateOf(false) }
-                                    Button(
-                                        onClick = {
-                                            if (mediaType == "tv") {
-                                                val firstEp = state.currentSeasonDetail?.episodes?.firstOrNull()
-                                                val epNum = firstEp?.episodeNumber ?: 1
-                                                onPlayClick(tmdbId, mediaType, state.selectedSeason, epNum)
+                                    val firstEp = episodes.firstOrNull()?.episodeNumber ?: 1
+                                    val hasResume = state.resumePositionMs > 5000L
+                                    val targetSeason = if (isTv) (state.resumeSeason ?: state.selectedSeason) else 0
+                                    val targetEpisode = if (isTv) (state.resumeEpisode ?: firstEp) else 0
+
+                                    DetailActionRow(
+                                        icon = Icons.Filled.PlayArrow,
+                                        label = if (hasResume) {
+                                            val mins = (state.resumePositionMs / 60000L).coerceAtLeast(1L)
+                                            if (isTv && state.resumeSeason != null && state.resumeEpisode != null) {
+                                                "Continue S${state.resumeSeason}:E${state.resumeEpisode} (${mins}m)"
                                             } else {
-                                                onPlayClick(tmdbId, mediaType, null, null)
+                                                "Resume playing (${mins}m)"
                                             }
+                                        } else {
+                                            "Play now"
                                         },
-                                        modifier = Modifier
-                                            .clickable {
-                                                if (mediaType == "tv") {
-                                                    val firstEp = state.currentSeasonDetail?.episodes?.firstOrNull()
-                                                    val epNum = firstEp?.episodeNumber ?: 1
-                                                    onPlayClick(tmdbId, mediaType, state.selectedSeason, epNum)
-                                                } else {
-                                                    onPlayClick(tmdbId, mediaType, null, null)
-                                                }
-                                            }
-                                            .focusRequester(playButtonFocusRequester)
-                                            .onFocusChanged { playFocused = it.isFocused },
-                                        colors = ButtonDefaults.colors(
-                                            containerColor = if (playFocused) ThemeTokens.FocusGold else Color.White,
-                                            contentColor = Color.Black
-                                        ),
-                                        shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
-                                    ) {
-                                        Text(
-                                            text = if (mediaType == "tv") "▶  Play Season ${state.selectedSeason} Ep 1" else "▶  Play Movie",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                        )
-                                    }
-
-                                    var favFocused by remember { mutableStateOf(false) }
-                                    Button(
-                                        onClick = { viewModel.toggleFavorite() },
-                                        modifier = Modifier
-                                            .clickable { viewModel.toggleFavorite() }
-                                            .onFocusChanged { favFocused = it.isFocused },
-                                        colors = ButtonDefaults.colors(
-                                            containerColor = if (favFocused) ThemeTokens.FocusGold else ThemeTokens.SurfaceDarkBlue,
-                                            contentColor = if (favFocused) Color.Black else ThemeTokens.TextWhite
-                                        ),
-                                        shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
-                                    ) {
-                                        Text(
-                                            text = if (state.isFavorite) "✓  In Watchlist" else "+  Add to Watchlist",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 3. If TV Series: Seasons Tabs & Episodes Row
-                    if (mediaType == "tv" && detail.seasons.isNotEmpty()) {
-                        item {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = "Seasons",
-                                    color = ThemeTokens.TextWhite,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(bottom = 10.dp)
-                                )
-
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 4.dp)
-                                ) {
-                                    items(detail.seasons, key = { it.seasonNumber }) { season ->
-                                        val isSelected = season.seasonNumber == state.selectedSeason
-                                        var isFocused by remember { mutableStateOf(false) }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(
-                                                    if (isSelected) ThemeTokens.FocusGold.copy(alpha = 0.2f)
-                                                    else ThemeTokens.SurfaceDarkBlue
-                                                )
-                                                .border(
-                                                    width = if (isFocused) 2.dp else if (isSelected) 1.dp else 0.dp,
-                                                    color = if (isFocused) ThemeTokens.FocusGold else if (isSelected) ThemeTokens.FocusGold else Color.Transparent,
-                                                    shape = RoundedCornerShape(8.dp)
-                                                )
-                                                .clickable { viewModel.selectSeason(season.seasonNumber) }
-                                                .focusable()
-                                                .onFocusChanged { isFocused = it.isFocused }
-                                                .padding(horizontal = 16.dp, vertical = 8.dp)
-                                        ) {
-                                            Text(
-                                                text = season.name,
-                                                color = if (isFocused || isSelected) ThemeTokens.FocusGold else ThemeTokens.TextWhite,
-                                                fontSize = 13.sp,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        modifier = Modifier.focusRequester(playButtonFocusRequester),
+                                        onClick = {
+                                            onPlayClick(
+                                                item.tmdbId,
+                                                item.mediaType,
+                                                if (isTv) targetSeason else null,
+                                                if (isTv) targetEpisode else null
                                             )
                                         }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Episodes Row
-                        val episodes = state.currentSeasonDetail?.episodes ?: emptyList()
-                        if (episodes.isNotEmpty()) {
-                            item {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Text(
-                                        text = "Episodes (Season ${state.selectedSeason})",
-                                        color = ThemeTokens.TextWhite,
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(bottom = 10.dp)
                                     )
 
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                        contentPadding = PaddingValues(horizontal = 4.dp)
-                                    ) {
-                                        items(episodes, key = { it.id }) { ep ->
-                                            EpisodeCard(
-                                                episode = ep,
-                                                onClick = {
-                                                    onPlayClick(tmdbId, mediaType, state.selectedSeason, ep.episodeNumber)
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                                    if (hasResume) {
+                                        DetailActionRow(
+                                            icon = Icons.Filled.Replay,
+                                            label = "Start from beginning",
+                                            onClick = {
+                                                viewModel.clearResume(targetSeason, targetEpisode)
+                                                onPlayClick(
+                                                    item.tmdbId,
+                                                    item.mediaType,
+                                                    if (isTv) targetSeason else null,
+                                                    if (isTv) targetEpisode else null
+                                                )
+                                            }
+                                        )
 
-                    // 4. More Like This / Similar Titles
-                    if (detail.similar.isNotEmpty()) {
-                        item {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = "More Like This",
-                                    color = ThemeTokens.TextWhite,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(bottom = 10.dp)
-                                )
-
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    contentPadding = PaddingValues(horizontal = 4.dp)
-                                ) {
-                                    items(detail.similar, key = { it.tmdbId }) { similarItem ->
-                                        MovieCard(
-                                            mediaItem = similarItem,
-                                            onClick = { onSimilarClick(similarItem) }
+                                        DetailActionRow(
+                                            icon = Icons.Filled.Close,
+                                            label = "Clear resume",
+                                            onClick = { viewModel.clearResume(targetSeason, targetEpisode) }
                                         )
                                     }
+
+                                    if (isTv && detail.seasons.isNotEmpty()) {
+                                        DetailActionRow(
+                                            icon = Icons.Filled.Layers,
+                                            label = "Seasons (${detail.seasons.size})",
+                                            onClick = { showSeasonsPage = true }
+                                        )
+                                    }
+
+                                    DetailActionRow(
+                                        icon = if (state.isFavorite) Icons.Filled.Check else Icons.Filled.Add,
+                                        label = if (state.isFavorite) "In my list" else "Add to my list",
+                                        onClick = { viewModel.toggleFavorite() }
+                                    )
                                 }
+                            }
+
+                            // Bottom 4-Column Metadata Strip (Cast | Genre | Production | Country)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(palette.footerSurface)
+                                    .padding(horizontal = 36.dp, vertical = 18.dp),
+                                horizontalArrangement = Arrangement.spacedBy(24.dp)
+                            ) {
+                                MetadataColumn(
+                                    title = "Cast",
+                                    value = if (detail.cast.isNotEmpty()) detail.cast.joinToString(", ") else "—",
+                                    modifier = Modifier.weight(1.4f)
+                                )
+                                MetadataColumn(
+                                    title = "Genre",
+                                    value = if (detail.genres.isNotEmpty()) detail.genres.joinToString(", ") else "—",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MetadataColumn(
+                                    title = "Production",
+                                    value = if (detail.production.isNotEmpty()) detail.production.joinToString(", ") else "—",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MetadataColumn(
+                                    title = "Country",
+                                    value = detail.country ?: (item.releaseYear.ifEmpty { "—" }),
+                                    modifier = Modifier.weight(0.8f)
+                                )
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun DetailActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAccentPalette.current
+    var isFocused by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(
+                if (isFocused) Color(0xFFE5E7EB) else Color.Transparent
+            )
+            .border(
+                width = if (isFocused) 2.dp else 0.dp,
+                color = if (isFocused) palette.accent else Color.Transparent,
+                shape = RoundedCornerShape(4.dp)
+            )
+            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (isFocused) Color(0xFF0A0D12) else Color.White,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = label,
+            color = if (isFocused) Color(0xFF0A0D12) else Color.White,
+            fontSize = 15.sp,
+            fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun MetadataColumn(
+    title: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = value,
+            color = Color(0xFF9CA3AF),
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun VerticalEpisodeRow(
+    episode: EpisodeItem,
+    isResumeEpisode: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAccentPalette.current
+    val context = LocalContext.current
+    var isFocused by remember { mutableStateOf(false) }
+
+    val stillRequest = remember(episode.stillPath, context) {
+        ImageRequest.Builder(context)
+            .data(episode.stillPath)
+            .size(300, 169)
+            .crossfade(false)
+            .build()
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isFocused) Color.White.copy(alpha = 0.14f) else palette.railSurface)
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = if (isFocused) palette.accent else Color.White.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(12.dp)
+            )
+            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(156.dp)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.Black)
+        ) {
+            AsyncImage(
+                model = stillRequest,
+                contentDescription = episode.name,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (isFocused) palette.accent else Color.Black.copy(alpha = 0.8f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "E${episode.episodeNumber}",
+                    color = if (isFocused) palette.onAccent else Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "${episode.episodeNumber}. ${episode.name}",
+                    color = if (isFocused) palette.accent else Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                episode.runtime?.let { rt ->
+                    Text(
+                        text = "• $rt",
+                        color = Color(0xFF9CA3AF),
+                        fontSize = 12.sp
+                    )
+                }
+                if (isResumeEpisode) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette.accentDim)
+                            .border(1.dp, palette.accent, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = "RESUME",
+                            color = palette.accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            if (episode.overview.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = episode.overview,
+                    color = Color(0xFFD1D5DB),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(if (isFocused) palette.accent else Color.White.copy(alpha = 0.1f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.PlayArrow,
+                contentDescription = "Play",
+                tint = if (isFocused) palette.onAccent else Color.White,
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }

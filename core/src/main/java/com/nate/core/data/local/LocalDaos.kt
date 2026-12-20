@@ -47,6 +47,9 @@ interface PlaybackResumeDao {
     @Query("SELECT * FROM playback_resume WHERE tmdbId = :tmdbId")
     suspend fun getResumePositionsForMedia(tmdbId: String): List<PlaybackResumeEntity>
 
+    @Query("SELECT * FROM playback_resume WHERE tmdbId = :tmdbId ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getLatestPlaybackResume(tmdbId: String): PlaybackResumeEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaybackResume(item: PlaybackResumeEntity)
 

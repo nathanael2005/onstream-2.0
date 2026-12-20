@@ -42,7 +42,24 @@ data class TmdbDetailDto(
     @SerializedName("status") val status: String?,
     @SerializedName("number_of_seasons") val numberOfSeasons: Int?,
     @SerializedName("number_of_episodes") val numberOfEpisodes: Int?,
-    @SerializedName("seasons") val seasons: List<TmdbSeasonInfoDto>?
+    @SerializedName("seasons") val seasons: List<TmdbSeasonInfoDto>?,
+    @SerializedName("episode_run_time") val episodeRunTime: List<Int>? = null,
+    @SerializedName("production_companies") val productionCompanies: List<TmdbNamedDto>? = null,
+    @SerializedName("production_countries") val productionCountries: List<TmdbNamedDto>? = null,
+    @SerializedName("origin_country") val originCountry: List<String>? = null,
+    @SerializedName("credits") val credits: TmdbCreditsDto? = null
+)
+
+data class TmdbNamedDto(
+    @SerializedName("name") val name: String?
+)
+
+data class TmdbCreditsDto(
+    @SerializedName("cast") val cast: List<TmdbCastDto>?
+)
+
+data class TmdbCastDto(
+    @SerializedName("name") val name: String?
 )
 
 data class TmdbSeasonInfoDto(
@@ -128,12 +145,14 @@ interface MediaApiService {
 
     @GET("movie/{id}")
     suspend fun getMovieDetail(
-        @Path("id") id: String
+        @Path("id") id: String,
+        @Query("append_to_response") appendToResponse: String = "credits"
     ): TmdbDetailDto
 
     @GET("tv/{id}")
     suspend fun getTvDetail(
-        @Path("id") id: String
+        @Path("id") id: String,
+        @Query("append_to_response") appendToResponse: String = "credits"
     ): TmdbDetailDto
 
     @GET("tv/{id}/season/{season_number}")

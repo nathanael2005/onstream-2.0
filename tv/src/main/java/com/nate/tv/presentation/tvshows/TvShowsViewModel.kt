@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.nate.core.domain.model.Category
 import com.nate.core.domain.model.MediaItem
 import com.nate.core.domain.repository.MediaRepository
+import com.nate.core.domain.util.CatalogFilter
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,7 +38,13 @@ class TvShowsViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = TvShowsUiState.Loading
             try {
-                val categories = repository.getTvCategories()
+                val rawCategories = repository.getTvCategories()
+                val categories = rawCategories.mapNotNull { cat ->
+                    val filtered = CatalogFilter.sortNewestFirst(
+                        CatalogFilter.filterHdQuality(cat.items, hideLikelyCam = false)
+                    )
+                    if (filtered.isNotEmpty()) cat.copy(items = filtered) else null
+                }
                 val featured = categories.firstOrNull()?.items?.firstOrNull()
                 _uiState.value = TvShowsUiState.Success(
                     categories = categories,

@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.nate.core.domain.model.Category
 import com.nate.core.domain.model.MediaItem
 import com.nate.core.domain.repository.MediaRepository
+import com.nate.core.domain.util.CatalogFilter
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,7 +38,11 @@ class MoviesViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = MoviesUiState.Loading
             try {
-                val categories = repository.getMoviesCategories()
+                val rawCategories = repository.getMoviesCategories()
+                val categories = rawCategories.mapNotNull { cat ->
+                    val filtered = CatalogFilter.sortNewestFirst(CatalogFilter.filterHdQuality(cat.items))
+                    if (filtered.isNotEmpty()) cat.copy(items = filtered) else null
+                }
                 val featured = categories.firstOrNull()?.items?.firstOrNull()
                 _uiState.value = MoviesUiState.Success(
                     categories = categories,

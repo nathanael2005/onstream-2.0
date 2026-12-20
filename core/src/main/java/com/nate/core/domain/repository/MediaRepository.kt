@@ -48,6 +48,7 @@ interface MediaRepository {
 
     // Local Playback Resume
     suspend fun getPlaybackResume(tmdbId: String, season: Int, episode: Int): PlaybackResume?
+    suspend fun getLatestPlaybackResume(tmdbId: String): PlaybackResume?
     suspend fun savePlaybackResume(item: PlaybackResume)
     suspend fun deletePlaybackResume(tmdbId: String, season: Int, episode: Int)
 }

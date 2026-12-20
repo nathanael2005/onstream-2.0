@@ -5,11 +5,6 @@ import com.nate.core.data.api.RetryInterceptor
 import com.nate.core.data.local.FavoritesDao
 import com.nate.core.data.local.PlaybackResumeDao
 import com.nate.core.data.local.WatchHistoryDao
-import com.nate.core.data.model.CategoryDto
-import com.nate.core.data.model.MediaItemDto
-import com.nate.core.data.model.StreamInfoDto
-import com.nate.core.data.model.StreamLinkDto
-import com.nate.core.data.model.SubtitleLinkDto
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
@@ -20,7 +15,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.mock
-import org.mockito.Mockito.`when`
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 
@@ -40,9 +34,8 @@ class MediaRepositoryTest {
         mockWebServer = MockWebServer()
         mockWebServer.start()
 
-        // Create Retrofit client targeting MockWebServer
         val client = OkHttpClient.Builder()
-            .addInterceptor(RetryInterceptor(maxRetries = 2, initialDelayMs = 10)) // low retry delay for tests
+            .addInterceptor(RetryInterceptor(maxRetries = 2, initialDelayMs = 10))
             .build()
 
         val retrofit = Retrofit.Builder()
@@ -67,70 +60,87 @@ class MediaRepositoryTest {
     }
 
     @Test
-    fun testGetCategoriesMapsToDomainCorrectly() = runTest {
-        // Enqueue Mock JSON Response
-        val mockJson = """
-            [
-              {
-                "id": "action",
-                "name": "Action Movies",
-                "items": [
-                  {
-                    "tmdbId": "550",
-                    "title": "Fight Club",
-                    "overview": "An insomniac office worker...",
-                    "posterPath": "/poster.jpg",
-                    "backdropPath": "/backdrop.jpg",
-                    "releaseYear": "1999",
-                    "genres": ["Drama"],
-                    "rating": 8.4,
-                    "runtime": "139 min",
-                    "mediaType": "movie"
-                  }
-                ]
-              }
-            ]
+    fun testGetTrendingMapsTmdbResultsToDomainCorrectly() = runTest {
+        val movieJson = """
+            {
+              "page": 1,
+              "total_pages": 1,
+              "total_results": 1,
+              "results": [
+                {
+                  "id": 1083381,
+                  "title": "Backrooms",
+                  "overview": "A strange doorway appears in the basement of a furniture showroom.",
+                  "poster_path": "/poster.jpg",
+                  "backdrop_path": "/backdrop.jpg",
+                  "release_date": "2026-05-27",
+                  "vote_average": 7.0
+                }
+              ]
+            }
         """.trimIndent()
 
-        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody(mockJson))
+        val tvJson = """
+            {
+              "page": 1,
+              "total_pages": 1,
+              "total_results": 1,
+              "results": [
+                {
+                  "id": 1396,
+                  "name": "Breaking Bad",
+                  "overview": "A chemistry teacher diagnosed with cancer.",
+                  "poster_path": "/bb.jpg",
+                  "backdrop_path": "/bb_bg.jpg",
+                  "first_air_date": "2008-01-20",
+                  "vote_average": 9.5
+                }
+              ]
+            }
+        """.trimIndent()
 
-        val categories = repository.getCategories()
+        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody(movieJson))
+        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody(tvJson))
 
-        assertEquals(1, categories.size)
-        assertEquals("action", categories[0].id)
-        assertEquals("Action Movies", categories[0].name)
-        assertEquals(1, categories[0].items.size)
-        assertEquals("550", categories[0].items[0].tmdbId)
-        assertEquals("Fight Club", categories[0].items[0].title)
+        val items = repository.getTrending(1)
+
+        assertEquals(2, items.size)
+        val movie = items.first { it.tmdbId == "1083381" }
+        assertEquals("Backrooms", movie.title)
+        assertEquals("movie", movie.mediaType)
+        assertEquals("2026", movie.releaseYear)
+
+        val show = items.first { it.tmdbId == "1396" }
+        assertEquals("Breaking Bad", show.title)
+        assertEquals("tv", show.mediaType)
+        assertEquals("2008", show.releaseYear)
     }
 
     @Test
     fun testRetryInterceptorSuccessAfterOneFailure() = runTest {
-        val mockJson = """
+        val detailJson = """
             {
-              "tmdbId": "550",
+              "id": 550,
               "title": "Fight Club",
-              "streams": [
-                {
-                  "serverId": "server_1",
-                  "serverName": "Server 1",
-                  "url": "https://server1.com/stream.m3u8",
-                  "format": "HLS"
-                }
-              ],
-              "subtitles": []
+              "overview": "An insomniac office worker...",
+              "poster_path": "/fc.jpg",
+              "backdrop_path": "/fc_bg.jpg",
+              "release_date": "1999-10-15",
+              "vote_average": 8.4,
+              "runtime": 139,
+              "genres": [{"id": 18, "name": "Drama"}],
+              "tagline": "Mischief. Mayhem. Soap."
             }
         """.trimIndent()
 
-        // Enqueue 503 Server Error, then 200 Success
         mockWebServer.enqueue(MockResponse().setResponseCode(503).setBody("Service Unavailable"))
-        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody(mockJson))
+        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody(detailJson))
 
-        val streamInfo = repository.getStreamInfo("550", "movie", null, null)
+        val item = repository.getMediaDetail("movie", "550")
 
-        assertEquals("550", streamInfo.tmdbId)
-        assertEquals(1, streamInfo.streams.size)
-        assertEquals("server_1", streamInfo.streams[0].serverId)
-        assertEquals("https://server1.com/stream.m3u8", streamInfo.streams[0].url)
+        assertEquals("550", item.tmdbId)
+        assertEquals("Fight Club", item.title)
+        assertEquals("2h 19m", item.runtime)
+        assertEquals("1999", item.releaseYear)
     }
 }

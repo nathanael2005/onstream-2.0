@@ -1,5 +1,6 @@
 package com.nate.tv.presentation.player
 
+import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,12 +12,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,32 +27,46 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
-import com.nate.core.common.theme.ThemeTokens
 import com.nate.core.domain.model.StreamLink
+import com.nate.tv.ui.theme.LocalAccentPalette
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun ServerSelectorDialog(
-    streams: List<StreamLink>,
-    activeStream: StreamLink?,
-    onSelect: (StreamLink) -> Unit,
+    embedServers: List<EmbedServerOption>,
+    extractedStreams: List<StreamLink>,
+    activeServerId: String?,
+    onSelectServer: (EmbedServerOption) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val palette = LocalAccentPalette.current
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        try {
+            firstFocus.requestFocus()
+        } catch (_: Exception) {}
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Box(
             modifier = Modifier
-                .width(440.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(ThemeTokens.SurfaceDarkBlue)
-                .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
+                .width(480.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xF50B1120))
+                .border(1.5.dp, Color(0xFF334155), RoundedCornerShape(18.dp))
                 .padding(24.dp)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -59,82 +76,115 @@ fun ServerSelectorDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "⚡ Select Streaming Server",
-                        color = ThemeTokens.TextWhite,
-                        fontSize = 18.sp,
+                        text = "Select Server",
+                        color = Color.White,
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${streams.size} Available",
-                        color = ThemeTokens.TextGrey,
+                        text = "${embedServers.size} Sources",
+                        color = Color(0xFF94A3B8),
                         fontSize = 12.sp
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp)
                 ) {
-                    items(streams) { stream ->
-                        val isCurrent = stream.serverId == activeStream?.serverId
+                    itemsIndexed(embedServers, key = { _, s -> s.serverId }) { index, server ->
+                        val extracted = extractedStreams.firstOrNull { it.serverId == server.serverId }
+                        val isCurrent = server.serverId == activeServerId
                         var isFocused by remember { mutableStateOf(false) }
 
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier)
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(
-                                    if (isFocused) ThemeTokens.FocusGold
-                                    else if (isCurrent) ThemeTokens.PrimaryBlue.copy(alpha = 0.6f)
-                                    else Color.White.copy(alpha = 0.05f)
+                                    when {
+                                        isFocused -> palette.accent
+                                        isCurrent -> palette.accentDim
+                                        else -> Color(0xFF151E31)
+                                    }
                                 )
                                 .border(
-                                    width = if (isFocused) 2.dp else if (isCurrent) 1.dp else 0.dp,
-                                    color = if (isFocused) ThemeTokens.FocusGold else if (isCurrent) ThemeTokens.FocusGold else Color.Transparent,
-                                    shape = RoundedCornerShape(8.dp)
+                                    width = if (isFocused) 2.dp else 1.dp,
+                                    color = when {
+                                        isFocused -> Color.White
+                                        isCurrent -> palette.accent
+                                        else -> Color(0xFF24324D)
+                                    },
+                                    shape = RoundedCornerShape(10.dp)
                                 )
+                                .onFocusChanged { isFocused = it.isFocused }
+                                .onKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown &&
+                                        (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ENTER)
+                                    ) {
+                                        onSelectServer(server)
+                                        onDismiss()
+                                        true
+                                    } else false
+                                }
                                 .clickable {
-                                    onSelect(stream)
+                                    onSelectServer(server)
                                     onDismiss()
                                 }
                                 .focusable()
-                                .onFocusChanged { isFocused = it.isFocused }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
                                 Text(
-                                    text = stream.serverName,
-                                    color = if (isFocused) Color.Black else ThemeTokens.TextWhite,
+                                    text = server.serverName,
+                                    color = if (isFocused) Color.Black else Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Format: ${stream.format} • Fast CDN",
-                                    color = if (isFocused) Color.Black.copy(alpha = 0.7f) else ThemeTokens.TextGrey,
+                                    text = if (extracted != null) "${extracted.format} • Ready to play" else "Select to switch source",
+                                    color = if (isFocused) Color.Black.copy(alpha = 0.7f) else Color(0xFF94A3B8),
                                     fontSize = 11.sp
                                 )
                             }
 
-                            if (isCurrent) {
-                                Box(
-                                    modifier = Modifier
-                                        .background(
-                                            if (isFocused) Color.Black else ThemeTokens.FocusGold,
-                                            RoundedCornerShape(4.dp)
-                                        )
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "ACTIVE",
-                                        color = if (isFocused) ThemeTokens.FocusGold else Color.Black,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
+                            val badgeText = when {
+                                isCurrent -> "ACTIVE"
+                                extracted != null -> "READY"
+                                else -> "SELECT"
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(
+                                        when {
+                                            isFocused -> Color.Black
+                                            isCurrent -> palette.accent
+                                            extracted != null -> Color(0xFF22C55E).copy(alpha = 0.25f)
+                                            else -> Color(0xFF1E293B)
+                                        }
                                     )
-                                }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    color = when {
+                                        isFocused -> palette.accent
+                                        isCurrent -> palette.onAccent
+                                        extracted != null -> Color(0xFF4ADE80)
+                                        else -> Color(0xFFCBD5E1)
+                                    },
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }

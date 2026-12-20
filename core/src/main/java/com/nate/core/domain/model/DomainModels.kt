@@ -16,7 +16,8 @@ data class MediaItem(
     val genres: List<String>,
     val rating: Double,
     val runtime: String?,
-    val mediaType: String // "movie" or "tv"
+    val mediaType: String, // "movie" or "tv"
+    val releaseDate: String? = null
 ) : Parcelable
 
 @Immutable
@@ -59,7 +60,10 @@ data class MediaDetail(
     val runtime: String?,
     val tagline: String?,
     val seasons: List<SeasonInfo> = emptyList(),
-    val similar: List<MediaItem> = emptyList()
+    val similar: List<MediaItem> = emptyList(),
+    val cast: List<String> = emptyList(),
+    val production: List<String> = emptyList(),
+    val country: String? = null
 ) : Parcelable
 
 @Immutable

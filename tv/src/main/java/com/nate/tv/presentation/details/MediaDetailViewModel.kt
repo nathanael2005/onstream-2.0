@@ -21,7 +21,10 @@ sealed interface MediaDetailUiState {
         val detail: MediaDetail,
         val selectedSeason: Int,
         val currentSeasonDetail: SeasonDetail?,
-        val isFavorite: Boolean
+        val isFavorite: Boolean,
+        val resumePositionMs: Long = 0L,
+        val resumeSeason: Int? = null,
+        val resumeEpisode: Int? = null
     ) : MediaDetailUiState
 }
 
@@ -55,11 +58,31 @@ class MediaDetailViewModel @Inject constructor(
                     seasonDetail = runCatching { repository.getTvSeasonDetail(tmdbId, currentSeason) }.getOrNull()
                 }
 
+                val latestResume = runCatching {
+                    if (mediaType == "tv") repository.getLatestPlaybackResume(tmdbId)
+                    else repository.getPlaybackResume(tmdbId, 0, 0)
+                }.getOrNull()
+                val savedResumeMs = latestResume?.positionMs ?: 0L
+                val resumeSeason = if (mediaType == "tv" && savedResumeMs > 5000L) {
+                    latestResume?.seasonNumber?.takeIf { it > 0 }
+                } else null
+                val resumeEpisode = if (mediaType == "tv" && savedResumeMs > 5000L) {
+                    latestResume?.episodeNumber?.takeIf { it > 0 }
+                } else null
+
+                if (resumeSeason != null && resumeSeason != currentSeason) {
+                    currentSeason = resumeSeason
+                    seasonDetail = runCatching { repository.getTvSeasonDetail(tmdbId, currentSeason) }.getOrNull()
+                }
+
                 _uiState.value = MediaDetailUiState.Success(
                     detail = detail,
                     selectedSeason = currentSeason,
                     currentSeasonDetail = seasonDetail,
-                    isFavorite = isFavoriteState
+                    isFavorite = isFavoriteState,
+                    resumePositionMs = savedResumeMs,
+                    resumeSeason = resumeSeason,
+                    resumeEpisode = resumeEpisode
                 )
 
                 // Observe favorite state
@@ -110,6 +133,49 @@ class MediaDetailViewModel @Inject constructor(
                         mediaType = currentMediaType,
                         addedAt = System.currentTimeMillis()
                     )
+                )
+            }
+        }
+    }
+
+    fun refreshResume() {
+        if (_uiState.value !is MediaDetailUiState.Success) return
+        val isTv = currentMediaType == "tv"
+        viewModelScope.launch {
+            val latestResume = runCatching {
+                if (isTv) repository.getLatestPlaybackResume(currentTmdbId)
+                else repository.getPlaybackResume(currentTmdbId, 0, 0)
+            }.getOrNull()
+            val savedResumeMs = latestResume?.positionMs ?: 0L
+            val resumeSeason = if (isTv && savedResumeMs > 5000L) {
+                latestResume?.seasonNumber?.takeIf { it > 0 }
+            } else null
+            val resumeEpisode = if (isTv && savedResumeMs > 5000L) {
+                latestResume?.episodeNumber?.takeIf { it > 0 }
+            } else null
+            val latest = _uiState.value
+            if (latest is MediaDetailUiState.Success) {
+                _uiState.value = latest.copy(
+                    resumePositionMs = savedResumeMs,
+                    resumeSeason = resumeSeason,
+                    resumeEpisode = resumeEpisode
+                )
+            }
+        }
+    }
+
+    fun clearResume(season: Int = 0, episode: Int = 0) {
+        viewModelScope.launch {
+            runCatching {
+                repository.deletePlaybackResume(currentTmdbId, season, episode)
+                repository.deleteWatchHistory(currentTmdbId)
+            }
+            val state = _uiState.value
+            if (state is MediaDetailUiState.Success) {
+                _uiState.value = state.copy(
+                    resumePositionMs = 0L,
+                    resumeSeason = null,
+                    resumeEpisode = null
                 )
             }
         }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,14 +24,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.ui.text.style.TextAlign
+import com.nate.core.data.player.SubtitleParser
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -69,9 +69,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import com.nate.core.domain.model.SubtitleLink
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.File
 import java.io.FileOutputStream
@@ -91,7 +93,9 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import android.media.audiofx.LoudnessEnhancer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -104,6 +108,7 @@ import androidx.tv.material3.Text
 import com.nate.core.common.AppLogger
 import com.nate.core.common.theme.ThemeTokens
 import com.nate.tv.ui.components.TvCircularProgressIndicator
+import com.nate.tv.ui.theme.LocalAccentPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -137,11 +142,17 @@ fun PlayerScreen(
 
     val availableStreams by viewModel.availableStreams.collectAsState()
     val availableEpisodes by viewModel.availableEpisodes.collectAsState()
+    val isTvMedia by viewModel.isTvMedia.collectAsState()
     val playbackSpeed by viewModel.playbackSpeed.collectAsState()
     val aspectRatioMode by viewModel.aspectRatioMode.collectAsState()
     val subtitleDelayMs by viewModel.subtitleDelayMs.collectAsState()
+    val externalSubtitles by viewModel.externalSubtitles.collectAsState()
+    val activeExternalSubtitleUrl by viewModel.activeExternalSubtitleUrl.collectAsState()
+    val activeSubtitleCues by viewModel.activeSubtitleCues.collectAsState()
+    val subtitlesEnabled by viewModel.subtitlesEnabled.collectAsState()
+    val playerSettings by viewModel.playerSettings.collectAsState()
     val extractorWebView by viewModel.extractorWebView.collectAsState()
-    val liveLogs by AppLogger.liveLogs.collectAsState()
+    val palette = LocalAccentPalette.current
 
     var showWebInspector by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
@@ -151,11 +162,15 @@ fun PlayerScreen(
     var isBufferingState by remember { mutableStateOf(true) }
     var isScrubbing by remember { mutableStateOf(false) }
     var seekFeedback by remember { mutableStateOf<String?>(null) }
+    var seekStreakMs by remember { mutableLongStateOf(0L) }
+    var lastSeekClickTime by remember { mutableLongStateOf(0L) }
+    var pendingSeekTargetMs by remember { mutableLongStateOf(-1L) }
     var userActivityTrigger by remember { mutableIntStateOf(0) }
 
     // Dynamic Track Lists extracted from active stream
     var dynamicSubtitles by remember { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
     var dynamicAudioTracks by remember { mutableStateOf<List<AudioTrack>>(emptyList()) }
+    var dynamicVideoTracks by remember { mutableStateOf<List<VideoQualityTrack>>(emptyList()) }
 
     // Dialog Visibility States
     var showSettingsDialog by remember { mutableStateOf(false) }
@@ -164,7 +179,7 @@ fun PlayerScreen(
     var showAudioDialog by remember { mutableStateOf(false) }
     var showServerDialog by remember { mutableStateOf(false) }
     var showEpisodesDialog by remember { mutableStateOf(false) }
-    var currentQuality by remember { mutableStateOf("Auto (1080p)") }
+    var currentQuality by remember { mutableStateOf("Auto (Best)") }
 
     val isAnyDialogOpen = showSettingsDialog || showQualityDialog || showSubtitleDialog ||
             showAudioDialog || showServerDialog || showEpisodesDialog
@@ -201,6 +216,13 @@ fun PlayerScreen(
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             insetsController?.show(WindowInsetsCompat.Type.systemBars())
+            insetsController?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            // Reset focus/pointer state so TV mouse works smoothly after leaving the player
+            try {
+                activity?.currentFocus?.clearFocus()
+                window?.decorView?.isFocusable = true
+                window?.decorView?.isFocusableInTouchMode = true
+            } catch (_: Exception) {}
         }
     }
 
@@ -231,6 +253,10 @@ fun PlayerScreen(
                         (wv.parent as? android.view.ViewGroup)?.removeView(wv)
                         wv.isFocusable = showWebInspector
                         wv.isFocusableInTouchMode = showWebInspector
+                        wv.isEnabled = showWebInspector
+                        wv.isClickable = showWebInspector
+                        wv.visibility = if (showWebInspector) android.view.View.VISIBLE else android.view.View.GONE
+                        wv.setOnTouchListener { _, _ -> !showWebInspector }
                         if (!showWebInspector) wv.clearFocus()
                         wv
                     } catch (_: Exception) {
@@ -241,18 +267,29 @@ fun PlayerScreen(
                     try {
                         view.isFocusable = showWebInspector
                         view.isFocusableInTouchMode = showWebInspector
+                        view.isEnabled = showWebInspector
+                        view.isClickable = showWebInspector
+                        view.visibility = if (showWebInspector) android.view.View.VISIBLE else android.view.View.GONE
+                        view.setOnTouchListener { _, _ -> !showWebInspector }
                         if (!showWebInspector) view.clearFocus()
+                    } catch (_: Exception) {}
+                },
+                onRelease = { view ->
+                    try {
+                        view.setOnTouchListener(null)
+                        view.clearFocus()
+                        (view.parent as? android.view.ViewGroup)?.removeView(view)
                     } catch (_: Exception) {}
                 },
                 modifier = Modifier
                     .fillMaxSize()
-                    .alpha(if (showWebInspector) 1.0f else 0.001f)
+                    .alpha(if (showWebInspector) 1.0f else 0f)
                     .focusProperties { canFocus = showWebInspector }
             )
         }
 
         when (val state = uiState) {
-            // ── 0. Idle State: Clean Slate between Episodes / Movies ────────────────
+            // ── 0. Idle State: Player Shell with Nati Loader ─────────────────────────
             is PlayerUiState.Idle -> {
                 Box(
                     modifier = Modifier
@@ -261,13 +298,13 @@ fun PlayerScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     TvCircularProgressIndicator(
-                        color = ThemeTokens.FocusGold,
-                        modifier = Modifier.size(44.dp)
+                        color = palette.accent,
+                        modifier = Modifier.size(64.dp)
                     )
                 }
             }
 
-            // ── 1. Sniffing State: Background Headless Stream Extraction ─────────────
+            // ── 1. Sniffing State: Open Player UI directly (00:00 / 00:00 + Nati Loader) ──
             is PlayerUiState.Sniffing -> {
                 if (showWebInspector) {
                     // Floating Inspector HUD at bottom of screen
@@ -287,7 +324,7 @@ fun PlayerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "🔍 Web Inspector Active",
+                                text = "Web Inspector Active",
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -297,22 +334,22 @@ fun PlayerScreen(
                                 onClick = { showWebInspector = false },
                                 colors = ButtonDefaults.colors(
                                     containerColor = Color(0xFF3B82F6),
-                                    focusedContainerColor = ThemeTokens.FocusGold
+                                    focusedContainerColor = palette.accent
                                 ),
                                 shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
                             ) {
-                                Text("👁️ Hide Inspector", fontSize = 12.sp, color = Color.White)
+                                Text("Hide Inspector", fontSize = 12.sp, color = Color.White)
                             }
 
                             Button(
                                 onClick = { viewModel.skipCurrentServer() },
                                 colors = ButtonDefaults.colors(
                                     containerColor = Color(0xFF1E293B),
-                                    focusedContainerColor = ThemeTokens.FocusGold
+                                    focusedContainerColor = palette.accent
                                 ),
                                 shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
                             ) {
-                                Text("⏭️ Skip Server", fontSize = 12.sp, color = Color.White)
+                                Text("Skip Server", fontSize = 12.sp, color = Color.White)
                             }
 
                             Button(
@@ -328,151 +365,135 @@ fun PlayerScreen(
                         }
                     }
                 } else {
+                    val loadingFocus = remember { FocusRequester() }
+                    LaunchedEffect(Unit) {
+                        try {
+                            loadingFocus.requestFocus()
+                        } catch (_: Exception) {}
+                    }
+
+                    val loadingActions = remember(onBack) {
+                        PlaybackActions(
+                            onPlayPause = {},
+                            onSeekForward = {},
+                            onSeekBackward = {},
+                            onOpenSettings = { showSettingsDialog = true },
+                            onOpenServerSelector = { showServerDialog = true },
+                            onOpenSubtitles = { showSubtitleDialog = true },
+                            onOpenAudioTracks = {},
+                            onOpenQuality = { showQualityDialog = true },
+                            onOpenEpisodesSheet = { showEpisodesDialog = true },
+                            onNextEpisode = { viewModel.loadNextEpisode(context) },
+                            onToggleAspectRatio = { viewModel.toggleAspectRatio() },
+                            onToggleSpeed = { viewModel.togglePlaybackSpeed() },
+                            onCancelCountdown = {},
+                            onBack = onBack
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color.Black),
                         contentAlignment = Alignment.Center
                     ) {
-                        // Top-Left Back Button for instant exit during sniffing
-                        var sniffingBackFocused by remember { mutableStateOf(false) }
-                        Box(
+                        TvCircularProgressIndicator(
+                            color = palette.accent,
                             modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(24.dp)
-                                .size(42.dp)
-                                .clip(androidx.compose.foundation.shape.CircleShape)
-                                .background(if (sniffingBackFocused) ThemeTokens.FocusGold else Color(0xFF1E293B))
-                                .border(
-                                    width = if (sniffingBackFocused) 2.5.dp else 1.dp,
-                                    color = if (sniffingBackFocused) Color.White else Color.White.copy(alpha = 0.3f),
-                                    shape = androidx.compose.foundation.shape.CircleShape
-                                )
-                                .clickable { onBack() }
-                                .focusable()
-                                .onFocusChanged { sniffingBackFocused = it.isFocused },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back",
-                                tint = if (sniffingBackFocused) Color.Black else Color.White,
-                                modifier = Modifier.size(22.dp)
+                                .size(64.dp)
+                                .align(Alignment.Center)
+                        )
+
+                        PlayerControls(
+                            title = state.title,
+                            subtitleInfo = state.subtitleInfo,
+                            posterUrl = viewModel.posterUrl,
+                            positionMs = 0L,
+                            durationMs = 0L,
+                            isPlaying = false,
+                            isTvMedia = isTvMedia,
+                            hasEpisodes = availableEpisodes.isNotEmpty(),
+                            seekFeedback = null,
+                            actions = loadingActions,
+                            onScrubBy = {},
+                            onInteraction = {},
+                            controlsFocusRequester = loadingFocus
+                        )
+
+                        if (showSettingsDialog) {
+                            SettingsDialog(
+                                playbackSpeed = playbackSpeed,
+                                aspectRatioMode = aspectRatioMode,
+                                playerSettings = playerSettings,
+                                onOpenServerSelector = { showServerDialog = true },
+                                onOpenQuality = { showQualityDialog = true },
+                                onOpenAudioTracks = {},
+                                onToggleSpeed = { viewModel.togglePlaybackSpeed() },
+                                onToggleAspectRatio = { viewModel.toggleAspectRatio() },
+                                onToggleAutoSubtitles = { viewModel.toggleAutoEnableSubtitles() },
+                                onCycleSubtitleColor = { viewModel.cycleSubtitleColor() },
+                                onCycleSubtitleSize = { viewModel.cycleSubtitleSize() },
+                                onCycleSubtitlePosition = { viewModel.cycleSubtitlePosition() },
+                                onCycleSubtitleOpacity = { viewModel.cycleSubtitleOpacity() },
+                                onDismiss = { showSettingsDialog = false }
                             )
                         }
 
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 48.dp, vertical = 20.dp)
-                        ) {
-                            TvCircularProgressIndicator(
-                                color = ThemeTokens.FocusGold,
-                                modifier = Modifier.size(44.dp)
+                        if (showServerDialog) {
+                            ServerSelectorDialog(
+                                embedServers = viewModel.availableEmbedServers,
+                                extractedStreams = availableStreams,
+                                activeServerId = null,
+                                onSelectServer = { server ->
+                                    viewModel.selectServerOption(server, context, 0L)
+                                    showServerDialog = false
+                                },
+                                onDismiss = { showServerDialog = false }
                             )
+                        }
 
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            Text(
-                                text = state.title,
-                                color = Color.White,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold
+                        if (showQualityDialog) {
+                            QualityDialog(
+                                currentQuality = currentQuality,
+                                onSelectQuality = { quality ->
+                                    currentQuality = quality
+                                    showQualityDialog = false
+                                },
+                                onDismiss = { showQualityDialog = false }
                             )
+                        }
 
-                            if (!state.subtitleInfo.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = state.subtitleInfo,
-                                    color = ThemeTokens.TextGrey,
-                                    fontSize = 13.sp
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(ThemeTokens.SurfaceDarkBlue)
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = "⚡ ${state.serverName}",
-                                    color = ThemeTokens.FocusGold,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(6.dp))
-
-                            Text(
-                                text = state.statusMessage,
-                                color = Color.Gray,
-                                fontSize = 12.sp
+                        if (showSubtitleDialog) {
+                            SubtitleSelectorDialog(
+                                subtitlesEnabled = subtitlesEnabled,
+                                externalSubtitles = externalSubtitles,
+                                activeExternalSubtitleUrl = activeExternalSubtitleUrl,
+                                embeddedSubtitles = emptyList(),
+                                subtitleDelayMs = subtitleDelayMs,
+                                onDisableSubtitles = {
+                                    viewModel.disableSubtitles()
+                                    showSubtitleDialog = false
+                                },
+                                onSelectExternal = { sub ->
+                                    viewModel.selectExternalSubtitle(sub)
+                                    showSubtitleDialog = false
+                                },
+                                onSelectEmbedded = { showSubtitleDialog = false },
+                                onAdjustDelay = { delta -> viewModel.adjustSubtitleDelay(delta) },
+                                onResetDelay = { viewModel.resetSubtitleDelay() },
+                                onDismiss = { showSubtitleDialog = false }
                             )
+                        }
 
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            val sniffingCancelFocusRequester = remember { FocusRequester() }
-                            LaunchedEffect(Unit) {
-                                delay(150L)
-                                try {
-                                    sniffingCancelFocusRequester.requestFocus()
-                                } catch (_: Exception) {}
-                            }
-
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Button(
-                                    onClick = onBack,
-                                    modifier = Modifier.focusRequester(sniffingCancelFocusRequester),
-                                    colors = ButtonDefaults.colors(
-                                        containerColor = Color(0xFF1E293B),
-                                        focusedContainerColor = Color(0xFFDC2626)
-                                    ),
-                                    shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
-                                ) {
-                                    Text("Cancel", fontSize = 12.sp, color = Color.White)
-                                }
-
-                                Button(
-                                    onClick = { showWebInspector = true },
-                                    colors = ButtonDefaults.colors(
-                                        containerColor = Color(0xFF1E293B),
-                                        focusedContainerColor = ThemeTokens.FocusGold
-                                    ),
-                                    shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
-                                ) {
-                                    Text("👁️ Web Inspector", fontSize = 12.sp, color = Color.White)
-                                }
-
-                                Button(
-                                    onClick = { viewModel.skipCurrentServer() },
-                                    colors = ButtonDefaults.colors(
-                                        containerColor = Color(0xFF1E293B),
-                                        focusedContainerColor = ThemeTokens.FocusGold
-                                    ),
-                                    shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
-                                ) {
-                                    Text("⏭️ Skip Server", fontSize = 12.sp, color = Color.White)
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            LiveDebugTerminal(
-                                logs = liveLogs,
-                                modifier = Modifier
-                                    .fillMaxWidth(0.95f)
-                                    .height(250.dp)
+                        if (showEpisodesDialog && isTvMedia && availableEpisodes.isNotEmpty()) {
+                            EpisodesSheetDialog(
+                                episodes = availableEpisodes,
+                                currentEpisodeNumber = episode,
+                                onSelectEpisode = { selectedEp ->
+                                    viewModel.loadMedia(tmdbId, mediaType, season, selectedEp.episodeNumber, context)
+                                    showEpisodesDialog = false
+                                },
+                                onDismiss = { showEpisodesDialog = false }
                             )
                         }
                     }
@@ -500,6 +521,16 @@ fun PlayerScreen(
                         null
                     }
 
+                    val hybridDns = object : Dns {
+                        override fun lookup(hostname: String): List<InetAddress> {
+                            return try {
+                                Dns.SYSTEM.lookup(hostname)
+                            } catch (e: Exception) {
+                                dohDns?.lookup(hostname) ?: throw e
+                            }
+                        }
+                    }
+
                     val trustAllCerts = arrayOf<javax.net.ssl.TrustManager>(
                         object : javax.net.ssl.X509TrustManager {
                             override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>?, authType: String?) {}
@@ -515,9 +546,14 @@ fun PlayerScreen(
                         null
                     }
 
+                    val staticpRegex = Regex(
+                        "/staticp/([0-9a-f]{32})/[0-9a-f]{32}/[A-Za-z0-9_-]{22}-([0-9a-f]{1,10})\\.jpg(?:$|\\?|#)",
+                        RegexOption.IGNORE_CASE
+                    )
+
                     OkHttpClient.Builder()
                         .apply {
-                            dohDns?.let { dns(it) }
+                            dns(hybridDns)
                             if (sslSocketFactory != null) {
                                 sslSocketFactory(sslSocketFactory, trustAllCerts[0] as javax.net.ssl.X509TrustManager)
                                 hostnameVerifier { _, _ -> true }
@@ -533,18 +569,41 @@ fun PlayerScreen(
                             val lower = url.lowercase()
 
                             // If it's a subtitle file, strip restrictive Referer/Origin headers that trigger CloudFront 403
-                            if (lower.contains(".srt") || lower.contains(".vtt") || lower.contains("subtitle") || lower.contains("/captions/")) {
-                                val strippedRequest = request.newBuilder()
+                            val effectiveReq = if (lower.contains(".srt") || lower.contains(".vtt") || lower.contains("subtitle") || lower.contains("/captions/")) {
+                                request.newBuilder()
                                     .removeHeader("Referer")
                                     .removeHeader("referer")
                                     .removeHeader("Origin")
                                     .removeHeader("origin")
-                                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36")
+                                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
                                     .build()
-                                chain.proceed(strippedRequest)
                             } else {
-                                chain.proceed(request)
+                                request
                             }
+
+                            val response = chain.proceed(effectiveReq)
+
+                            // Strip JPEG photo prefix off VidSrc /plp/ (/staticp/*.jpg) MPEG-TS segments if ever reached directly
+                            val match = staticpRegex.find(url)
+                            val body = response.body
+                            val rangeHeader = effectiveReq.header("Range")
+                            val isStartRange = rangeHeader == null || rangeHeader.startsWith("bytes=0-")
+                            if (match != null && response.isSuccessful && body != null && isStartRange) {
+                                val cut = try {
+                                    match.groupValues[2].toLong(16) - match.groupValues[1].substring(0, 7).toLong(16)
+                                } catch (_: Exception) {
+                                    0L
+                                }
+                                if (cut in 1 until 50_000_000L) {
+                                    val source = body.source()
+                                    source.skip(cut)
+                                    val newLen = (body.contentLength() - cut).let { if (it > 0) it else -1L }
+                                    return@addInterceptor response.newBuilder()
+                                        .body(source.asResponseBody("video/mp2t".toMediaTypeOrNull(), newLen))
+                                        .build()
+                                }
+                            }
+                            response
                         }
                         .build()
                 }
@@ -574,17 +633,23 @@ fun PlayerScreen(
                     val trackSelector = DefaultTrackSelector(context).apply {
                         setParameters(
                             buildUponParameters()
-                                .setViewportSizeToPhysicalDisplaySize(context, true)
+                                .clearVideoSizeConstraints()
                                 .setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
+                                .setMaxAudioBitrate(Int.MAX_VALUE)
+                                .setMaxAudioChannelCount(8)
+                                .setPreferredAudioLanguage("en")
                         )
                     }
+
+                    val renderersFactory = DefaultRenderersFactory(context)
+                        .setEnableDecoderFallback(true)
 
                     val audioAttributes = AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
                         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                         .build()
 
-                    ExoPlayer.Builder(context)
+                    ExoPlayer.Builder(context, renderersFactory)
                         .setMediaSourceFactory(mediaSourceFactory)
                         .setTrackSelector(trackSelector)
                         .setLoadControl(loadControl)
@@ -601,6 +666,25 @@ fun PlayerScreen(
                         MediaSession.Builder(context, exoPlayer).build()
                     } catch (_: Exception) {
                         null
+                    }
+                }
+
+                // Gentle LoudnessEnhancer to lift quiet/muffled movie audio on TV speakers
+                DisposableEffect(exoPlayer) {
+                    var enhancer: LoudnessEnhancer? = null
+                    try {
+                        val sessionId = exoPlayer.audioSessionId
+                        if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
+                            enhancer = LoudnessEnhancer(sessionId).apply {
+                                setTargetGain(350) // +3.5 dB subtle clarity boost without clipping
+                                enabled = true
+                            }
+                        }
+                    } catch (_: Exception) {}
+                    onDispose {
+                        try {
+                            enhancer?.release()
+                        } catch (_: Exception) {}
                     }
                 }
 
@@ -628,8 +712,9 @@ fun PlayerScreen(
                     }
                 }
 
-                // Initial Resume Position Guard
+                // Initial Resume Position & End-of-Stream Guards
                 var hasResumedInitialPosition by remember(readyState.activeStream.url) { mutableStateOf(false) }
+                var hasTriggeredEnded by remember(readyState.activeStream.url) { mutableStateOf(false) }
 
                 // Player Listener & Dynamic Track Extraction
                 DisposableEffect(exoPlayer) {
@@ -659,8 +744,13 @@ fun PlayerScreen(
                                 }
                             }
 
-                            // Auto-advance to next episode when video completes
-                            if (playbackState == Player.STATE_ENDED) {
+                            // Auto-advance to next episode once when video completes (and clear finished resume)
+                            if (playbackState == Player.STATE_ENDED && !hasTriggeredEnded) {
+                                hasTriggeredEnded = true
+                                val finalDur = exoPlayer.duration.coerceAtLeast(0L)
+                                if (finalDur > 0L) {
+                                    viewModel.saveResume(finalDur, finalDur)
+                                }
                                 viewModel.loadNextEpisode(context)
                             }
                         }
@@ -668,6 +758,7 @@ fun PlayerScreen(
                         override fun onTracksChanged(tracks: Tracks) {
                             val subTracks = mutableListOf<SubtitleTrack>()
                             val audTracks = mutableListOf<AudioTrack>()
+                            val vidTracks = mutableListOf<VideoQualityTrack>()
 
                             for (group in tracks.groups) {
                                 val type = group.type
@@ -692,11 +783,55 @@ fun PlayerScreen(
                                         )
                                     } else if (type == C.TRACK_TYPE_AUDIO) {
                                         val label = format.label ?: format.language ?: "Audio ${audTracks.size + 1}"
+                                        val codecName = when (format.sampleMimeType) {
+                                            MimeTypes.AUDIO_AAC -> "AAC"
+                                            MimeTypes.AUDIO_AC3 -> "AC3"
+                                            MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC -> "EAC3"
+                                            MimeTypes.AUDIO_DTS -> "DTS"
+                                            MimeTypes.AUDIO_OPUS -> "Opus"
+                                            else -> ""
+                                        }
+                                        val chLabel = when (format.channelCount) {
+                                            1 -> "Mono"
+                                            2 -> "2.0"
+                                            6 -> "5.1"
+                                            8 -> "7.1"
+                                            else -> if (format.channelCount > 0) "${format.channelCount}ch" else ""
+                                        }
+                                        val kbps = if (format.bitrate > 0) "${format.bitrate / 1000} kbps" else ""
+                                        val detail = listOf(codecName, chLabel, kbps).filter { it.isNotBlank() }.joinToString(" • ")
                                         audTracks.add(
                                             AudioTrack(
                                                 index = i,
                                                 label = label,
                                                 language = format.language ?: "und",
+                                                isSelected = isSelected,
+                                                trackGroup = group.mediaTrackGroup,
+                                                trackIndex = i,
+                                                detail = detail.ifBlank { null }
+                                            )
+                                        )
+                                    } else if (type == C.TRACK_TYPE_VIDEO && format.height > 0) {
+                                        val tierLabel = when {
+                                            format.height >= 2000 || format.width >= 3600 -> "4K UHD"
+                                            format.height >= 1000 || format.width >= 1800 -> "1080p FHD"
+                                            format.height >= 700 || format.width >= 1200 -> "720p HD"
+                                            format.height >= 450 || format.width >= 800 -> "480p SD"
+                                            else -> "${format.height}p"
+                                        }
+                                        val mbps = if (format.bitrate > 0) {
+                                            String.format("%.1f Mbps", format.bitrate / 1_000_000f)
+                                        } else null
+                                        val desc = listOf("${format.width}×${format.height}", mbps)
+                                            .filterNotNull()
+                                            .joinToString(" • ")
+                                        vidTracks.add(
+                                            VideoQualityTrack(
+                                                label = tierLabel,
+                                                description = desc,
+                                                width = format.width,
+                                                height = format.height,
+                                                bitrateBps = format.bitrate,
                                                 isSelected = isSelected,
                                                 trackGroup = group.mediaTrackGroup,
                                                 trackIndex = i
@@ -707,8 +842,14 @@ fun PlayerScreen(
                             }
 
                             dynamicSubtitles = subTracks
-                            dynamicAudioTracks = audTracks
-                            AppLogger.player("Tracks updated: ${subTracks.size} subtitles (${subTracks.count { it.isSelected }} active), ${audTracks.size} audio streams")
+                            dynamicAudioTracks = audTracks.sortedByDescending { it.isSelected }
+                            dynamicVideoTracks = vidTracks
+                                .sortedWith(compareByDescending<VideoQualityTrack> { it.height }.thenByDescending { it.bitrateBps })
+                                .distinctBy { "${it.height}_${it.bitrateBps / 100_000}" }
+                            if (!currentQuality.contains("Auto", ignoreCase = true)) {
+                                applyQualityLock(exoPlayer, currentQuality)
+                            }
+                            AppLogger.player("Tracks updated: ${subTracks.size} subtitles, ${audTracks.size} audio, ${dynamicVideoTracks.size} video variants")
                         }
 
                         override fun onPlayerError(error: PlaybackException) {
@@ -736,7 +877,9 @@ fun PlayerScreen(
                 LaunchedEffect(readyState.activeStream) {
                     val stream = readyState.activeStream
                     val mimeType = when {
-                        stream.url.contains(".m3u8", ignoreCase = true) || stream.format.equals("hls", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+                        stream.url.contains(".m3u8", ignoreCase = true) ||
+                            stream.format.equals("hls", ignoreCase = true) ||
+                            Regex("/pl[aip]?/[A-Za-z0-9_-]{30,180}").containsMatchIn(stream.url) -> MimeTypes.APPLICATION_M3U8
                         stream.url.contains(".mpd", ignoreCase = true) || stream.format.equals("dash", ignoreCase = true) -> MimeTypes.APPLICATION_MPD
                         stream.url.contains(".mp4", ignoreCase = true) -> MimeTypes.VIDEO_MP4
                         else -> null
@@ -774,14 +917,33 @@ fun PlayerScreen(
                     exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
                 }
 
-                // 3. Jitter-Free Timeline Position Tracker
-                LaunchedEffect(isPlayingState, isScrubbing) {
+                // Keep ExoPlayer native text track disabled when rendering our synced external SRT/VTT overlay
+                LaunchedEffect(exoPlayer, subtitlesEnabled, activeExternalSubtitleUrl) {
+                    val useNativeText = subtitlesEnabled && activeExternalSubtitleUrl == null
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !useNativeText)
+                        .build()
+                }
+
+                // 3. Smooth Timeline, Subtitle Sync & Periodic Resume Auto-Save
+                LaunchedEffect(isPlayingState, isScrubbing, subtitlesEnabled) {
+                    var lastSaveMs = 0L
                     while (isActive && isPlayingState && !isScrubbing) {
-                        currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                        if (exoPlayer.duration > 0) {
-                            durationMs = exoPlayer.duration
+                        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        val dur = exoPlayer.duration.coerceAtLeast(0L)
+                        if (pendingSeekTargetMs < 0L) {
+                            currentPositionMs = pos
                         }
-                        delay(500L)
+                        if (dur > 0L) {
+                            durationMs = dur
+                        }
+                        val now = System.currentTimeMillis()
+                        if (pos > 5000L && now - lastSaveMs >= 15_000L) {
+                            lastSaveMs = now
+                            viewModel.saveResume(pos, dur)
+                        }
+                        delay(if (subtitlesEnabled) 150L else 400L)
                     }
                 }
 
@@ -793,28 +955,69 @@ fun PlayerScreen(
                     }
                 }
 
-                // 4b. Focus management between Player Controls and Root Container on Android TV
+                // 4b. Reliable Focus Hand-off between Player Controls and Root Container on Android TV
                 LaunchedEffect(showControls, isAnyDialogOpen) {
-                    delay(80L)
-                    if (showControls && !isAnyDialogOpen) {
-                        try {
-                            controlsFocusRequester.requestFocus()
-                        } catch (_: Exception) {}
-                    } else if (!showControls) {
+                    if (!showControls && !isAnyDialogOpen) {
+                        // Wait for exit transition to detach child focus nodes, then anchor focus on root
+                        delay(180L)
                         try {
                             rootFocusRequester.requestFocus()
+                        } catch (_: Exception) {}
+                        delay(180L)
+                        try {
+                            rootFocusRequester.requestFocus()
+                        } catch (_: Exception) {}
+                    } else if (showControls && !isAnyDialogOpen) {
+                        delay(80L)
+                        try {
+                            controlsFocusRequester.requestFocus()
                         } catch (_: Exception) {}
                     }
                 }
 
                 LaunchedEffect(seekFeedback) {
                     if (seekFeedback != null) {
-                        delay(1200L)
+                        delay(1500L)
                         seekFeedback = null
+                        seekStreakMs = 0L
+                        pendingSeekTargetMs = -1L
                     }
                 }
 
-                val playbackActions = remember(onBack) {
+                fun performSeekBy(deltaMs: Long, labelPrefix: String? = null) {
+                    val now = System.currentTimeMillis()
+                    val prevSeekClickTime = lastSeekClickTime
+                    if (now - prevSeekClickTime < 1400L &&
+                        ((deltaMs > 0 && seekStreakMs >= 0) || (deltaMs < 0 && seekStreakMs <= 0))
+                    ) {
+                        seekStreakMs += deltaMs
+                    } else {
+                        seekStreakMs = deltaMs
+                    }
+                    lastSeekClickTime = now
+
+                    val dur = exoPlayer.duration
+                    val basePos = if (pendingSeekTargetMs >= 0L && now - prevSeekClickTime < 1400L) {
+                        pendingSeekTargetMs
+                    } else {
+                        exoPlayer.currentPosition.coerceAtLeast(0L)
+                    }
+                    val target = if (dur > 0L) (basePos + deltaMs).coerceIn(0L, dur) else (basePos + deltaMs).coerceAtLeast(0L)
+                    pendingSeekTargetMs = target
+                    exoPlayer.seekTo(target)
+                    currentPositionMs = target
+
+                    val absSec = kotlin.math.abs(seekStreakMs) / 1000L
+                    val formatted = if (absSec >= 60L) {
+                        val m = absSec / 60L
+                        val s = absSec % 60L
+                        if (s == 0L) "${m}m" else "${m}m ${s}s"
+                    } else "${absSec}s"
+                    val dir = labelPrefix ?: if (deltaMs >= 0) "⏩ +" else "⏪ -"
+                    seekFeedback = "$dir$formatted"
+                }
+
+                val playbackActions = remember(exoPlayer, onBack) {
                     PlaybackActions(
                         onPlayPause = {
                             userActivityTrigger++
@@ -826,16 +1029,11 @@ fun PlayerScreen(
                         },
                         onSeekForward = {
                             userActivityTrigger++
-                            seekFeedback = "⏩ +10s"
-                            val dur = exoPlayer.duration
-                            val target = if (dur > 0) minOf(dur, exoPlayer.currentPosition + 10000L) else exoPlayer.currentPosition + 10000L
-                            exoPlayer.seekTo(target)
+                            performSeekBy(10_000L)
                         },
                         onSeekBackward = {
                             userActivityTrigger++
-                            seekFeedback = "⏪ -10s"
-                            val target = maxOf(0L, exoPlayer.currentPosition - 10000L)
-                            exoPlayer.seekTo(target)
+                            performSeekBy(-10_000L)
                         },
                         onOpenSettings = {
                             userActivityTrigger++
@@ -872,7 +1070,6 @@ fun PlayerScreen(
                         onToggleSpeed = {
                             userActivityTrigger++
                             viewModel.togglePlaybackSpeed()
-                            exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
                         },
                         onCancelCountdown = {},
                         onBack = onBack
@@ -897,7 +1094,7 @@ fun PlayerScreen(
                             if (event.type == KeyEventType.KeyDown) {
                                 val keyCode = event.nativeKeyEvent.keyCode
 
-                                // Dedicated Remote Hardware Media Keys: always handle immediately
+                                // Dedicated Remote Hardware Media Keys: seek continuously without locking out
                                 when (keyCode) {
                                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                                     KeyEvent.KEYCODE_MEDIA_PLAY,
@@ -908,58 +1105,68 @@ fun PlayerScreen(
                                     }
                                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
                                         userActivityTrigger++
-                                        showControls = true
-                                        playbackActions.onSeekBackward()
+                                        performSeekBy(-10_000L)
                                         return@onPreviewKeyEvent true
                                     }
                                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                                         userActivityTrigger++
-                                        showControls = true
-                                        playbackActions.onSeekForward()
+                                        performSeekBy(10_000L)
                                         return@onPreviewKeyEvent true
                                     }
                                 }
 
-                                // When controls are HIDDEN, any D-Pad action awakens the controls overlay
+                                // When controls are HIDDEN: Left/Right seek continuously without opening full overlay!
                                 if (!showControls) {
-                                    userActivityTrigger++
                                     when (keyCode) {
-                                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                                            showControls = true
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            performSeekBy(10_000L)
                                             true
                                         }
                                         KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                            showControls = true
-                                            playbackActions.onSeekBackward()
+                                            performSeekBy(-10_000L)
                                             true
                                         }
-                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                            showControls = true
-                                            playbackActions.onSeekForward()
-                                            true
-                                        }
-                                        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                        KeyEvent.KEYCODE_DPAD_CENTER,
+                                        KeyEvent.KEYCODE_ENTER,
+                                        KeyEvent.KEYCODE_DPAD_UP,
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                            userActivityTrigger++
                                             showControls = true
                                             true
                                         }
                                         else -> false
                                     }
                                 } else {
-                                    // When controls ARE VISIBLE:
-                                    // Refresh auto-hide timeout on interaction
                                     userActivityTrigger++
-                                    // Do NOT intercept D-Pad keys so focused child buttons can navigate and click!
+                                    // Allow D-Pad events to flow cleanly to PlayerControls 2D focus grid & seekbar
                                     false
                                 }
                             } else false
                         }
                         .onKeyEvent { event ->
-                            // Fallback if event reaches root container without child consuming it
-                            if (event.type == KeyEventType.KeyDown && showControls) {
+                            if (event.type == KeyEventType.KeyDown) {
                                 when (event.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        if (!showControls) {
+                                            performSeekBy(10_000L)
+                                            true
+                                        } else false
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        if (!showControls) {
+                                            performSeekBy(-10_000L)
+                                            true
+                                        } else false
+                                    }
                                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                                        playbackActions.onPlayPause()
-                                        true
+                                        if (showControls) {
+                                            playbackActions.onPlayPause()
+                                            true
+                                        } else {
+                                            userActivityTrigger++
+                                            showControls = true
+                                            true
+                                        }
                                     }
                                     else -> false
                                 }
@@ -996,40 +1203,159 @@ fun PlayerScreen(
                                 "Zoom" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                 else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                             }
+                        },
+                        onRelease = { playerView ->
+                            try {
+                                playerView.keepScreenOn = false
+                                playerView.player = null
+                            } catch (_: Exception) {}
                         }
                     )
+
+                    // Synced External Subtitle Overlay (Color / Size / Position / Opacity / Delay)
+                    if (subtitlesEnabled && activeSubtitleCues.isNotEmpty()) {
+                        val activeCueText = SubtitleParser.findActiveCueText(
+                            activeSubtitleCues,
+                            currentPositionMs - subtitleDelayMs
+                        )
+                        if (!activeCueText.isNullOrBlank()) {
+                            val subColor = when (playerSettings.subtitleColor) {
+                                "Yellow" -> Color(0xFFFFEA00)
+                                "Cyan" -> Color(0xFF00E5FF)
+                                "Green" -> Color(0xFF69F0AE)
+                                else -> Color.White
+                            }
+                            val subSize = when (playerSettings.subtitleSize) {
+                                "Small" -> 16.sp
+                                "Large" -> 26.sp
+                                "Extra Large" -> 32.sp
+                                else -> 21.sp
+                            }
+                            val bottomPad = when (playerSettings.subtitlePosition) {
+                                "High" -> 140.dp
+                                "Medium" -> 86.dp
+                                else -> 36.dp
+                            }
+                            val bgAlpha = (playerSettings.subtitleBackgroundOpacity / 100f).coerceIn(0f, 0.9f)
+
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 48.dp, vertical = bottomPad)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color.Black.copy(alpha = bgAlpha))
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = activeCueText,
+                                    color = subColor,
+                                    fontSize = subSize,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                    lineHeight = subSize * 1.25f
+                                )
+                            }
+                        }
+                    }
+
+                    // Minimal Seek Toast + Slim Progress Bar when controls are HIDDEN (continuous seeking!)
+                    if (!showControls && seekFeedback != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(bottom = 120.dp)
+                                .background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(10.dp))
+                                .border(1.5.dp, palette.accent, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 20.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = seekFeedback ?: "",
+                                color = palette.accent,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (durationMs > 0L) {
+                            val miniProg = (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 36.dp, vertical = 20.dp)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color.White.copy(alpha = 0.25f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(miniProg)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(palette.accent)
+                                )
+                            }
+                        }
+                    }
 
                     // Centered Buffering Spinner
                     if (isBufferingState) {
                         TvCircularProgressIndicator(
-                            color = ThemeTokens.FocusGold,
+                            color = palette.accent,
                             modifier = Modifier
                                 .size(64.dp)
                                 .align(Alignment.Center)
                         )
                     }
 
+                    // Up Next Episode Countdown Pill (last 18s of TV episode)
+                    val remainingMs = durationMs - currentPositionMs
+                    if (isTvMedia && !showControls && durationMs > 60_000L && remainingMs in 1_000L..18_000L) {
+                        val nextEp = availableEpisodes
+                            .sortedBy { it.episodeNumber }
+                            .firstOrNull { it.episodeNumber > (episode ?: 1) }
+                        val upNextText = if (nextEp != null) {
+                            "Up Next in ${remainingMs / 1000}s • E${nextEp.episodeNumber}: ${nextEp.name}"
+                        } else {
+                            "Next Season in ${remainingMs / 1000}s"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 36.dp, bottom = 36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.railSurface.copy(alpha = 0.92f))
+                                .border(1.5.dp, palette.accent, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = upNextText,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
                     // Unified Player Controls Overlay (Animated on Top)
                     AnimatedVisibility(
-                        visible = showControls || seekFeedback != null,
+                        visible = showControls,
                         enter = fadeIn(),
                         exit = fadeOut()
                     ) {
                         PlayerControls(
                             title = readyState.title,
                             subtitleInfo = readyState.subtitleInfo,
-                            serverName = readyState.activeStream.serverName,
                             posterUrl = viewModel.posterUrl,
                             positionMs = currentPositionMs,
                             durationMs = durationMs,
                             isPlaying = isPlayingState,
-                            playbackSpeed = playbackSpeed,
-                            aspectRatioMode = aspectRatioMode,
-                            hasNextEpisode = readyState.hasNextEpisode,
+                            isTvMedia = isTvMedia,
                             hasEpisodes = availableEpisodes.isNotEmpty(),
                             seekFeedback = seekFeedback,
-                            nextEpisodeCountdown = readyState.nextEpisodeCountdown,
                             actions = playbackActions,
+                            onScrubBy = { deltaMs -> performSeekBy(deltaMs) },
+                            onInteraction = { userActivityTrigger++ },
                             controlsFocusRequester = controlsFocusRequester
                         )
                     }
@@ -1040,12 +1366,17 @@ fun PlayerScreen(
                     SettingsDialog(
                         playbackSpeed = playbackSpeed,
                         aspectRatioMode = aspectRatioMode,
+                        playerSettings = playerSettings,
+                        onOpenServerSelector = { playbackActions.onOpenServerSelector() },
+                        onOpenQuality = { playbackActions.onOpenQuality() },
+                        onOpenAudioTracks = { playbackActions.onOpenAudioTracks() },
                         onToggleSpeed = { playbackActions.onToggleSpeed() },
                         onToggleAspectRatio = { playbackActions.onToggleAspectRatio() },
-                        onOpenWebPlayer = {
-                            viewModel.loadMedia(tmdbId, mediaType, season, episode, context)
-                            showSettingsDialog = false
-                        },
+                        onToggleAutoSubtitles = { viewModel.toggleAutoEnableSubtitles() },
+                        onCycleSubtitleColor = { viewModel.cycleSubtitleColor() },
+                        onCycleSubtitleSize = { viewModel.cycleSubtitleSize() },
+                        onCycleSubtitlePosition = { viewModel.cycleSubtitlePosition() },
+                        onCycleSubtitleOpacity = { viewModel.cycleSubtitleOpacity() },
                         onDismiss = { showSettingsDialog = false }
                     )
                 }
@@ -1053,19 +1384,21 @@ fun PlayerScreen(
                 if (showQualityDialog) {
                     QualityDialog(
                         currentQuality = currentQuality,
+                        availableTracks = dynamicVideoTracks,
                         onSelectQuality = { quality ->
                             currentQuality = quality
-                            val (w, h) = when {
-                                quality.contains("1080") -> 1920 to 1080
-                                quality.contains("720") -> 1280 to 720
-                                quality.contains("480") -> 854 to 480
-                                else -> Int.MAX_VALUE to Int.MAX_VALUE
-                            }
+                            applyQualityLock(exoPlayer, quality)
+                            AppLogger.player("Quality locked to: $quality")
+                            showQualityDialog = false
+                        },
+                        onSelectTrack = { track ->
+                            currentQuality = track.label
                             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                 .buildUpon()
-                                .setMaxVideoSize(w, h)
+                                .clearVideoSizeConstraints()
+                                .setOverrideForType(TrackSelectionOverride(track.trackGroup, track.trackIndex))
                                 .build()
-                            AppLogger.player("Quality switched to: $quality (${w}x${h})")
+                            AppLogger.player("Quality track selected: ${track.label} (${track.description})")
                             showQualityDialog = false
                         },
                         onDismiss = { showQualityDialog = false }
@@ -1073,38 +1406,42 @@ fun PlayerScreen(
                 }
 
                 if (showSubtitleDialog) {
-                    val displaySubtitles = if (dynamicSubtitles.isNotEmpty()) {
-                        dynamicSubtitles
-                    } else {
-                        readyState.activeStream.subtitles.mapIndexed { idx, sub ->
-                            SubtitleTrack(
-                                id = sub.lang,
-                                label = sub.label,
-                                lang = sub.lang,
-                                isSelected = false
-                            )
-                        }
-                    }
-
                     SubtitleSelectorDialog(
-                        subtitles = displaySubtitles,
-                        onSelect = { track ->
+                        subtitlesEnabled = subtitlesEnabled,
+                        externalSubtitles = externalSubtitles,
+                        activeExternalSubtitleUrl = activeExternalSubtitleUrl,
+                        embeddedSubtitles = dynamicSubtitles,
+                        subtitleDelayMs = subtitleDelayMs,
+                        onDisableSubtitles = {
+                            viewModel.disableSubtitles()
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                .build()
+                            showSubtitleDialog = false
+                        },
+                        onSelectExternal = { sub ->
+                            viewModel.selectExternalSubtitle(sub)
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                .build()
+                            showSubtitleDialog = false
+                        },
+                        onSelectEmbedded = { track ->
+                            viewModel.useEmbeddedSubtitleTrack()
                             val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                            if (track == null) {
-                                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                AppLogger.player("Subtitle disabled")
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            if (track.trackGroup != null && track.trackIndex != -1) {
+                                builder.setOverrideForType(TrackSelectionOverride(track.trackGroup, track.trackIndex))
                             } else {
-                                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                if (track.trackGroup != null && track.trackIndex != -1) {
-                                    builder.setOverrideForType(TrackSelectionOverride(track.trackGroup, track.trackIndex))
-                                } else {
-                                    builder.setPreferredTextLanguage(track.lang)
-                                }
-                                AppLogger.player("Subtitle selected: ${track.label} (${track.lang})")
+                                builder.setPreferredTextLanguage(track.lang)
                             }
                             exoPlayer.trackSelectionParameters = builder.build()
                             showSubtitleDialog = false
                         },
+                        onAdjustDelay = { delta -> viewModel.adjustSubtitleDelay(delta) },
+                        onResetDelay = { viewModel.resetSubtitleDelay() },
                         onDismiss = { showSubtitleDialog = false }
                     )
                 }
@@ -1128,17 +1465,18 @@ fun PlayerScreen(
 
                 if (showServerDialog) {
                     ServerSelectorDialog(
-                        streams = availableStreams,
-                        activeStream = readyState.activeStream,
-                        onSelect = { selectedStream ->
-                            viewModel.switchServer(selectedStream)
+                        embedServers = viewModel.availableEmbedServers,
+                        extractedStreams = availableStreams,
+                        activeServerId = readyState.activeStream.serverId,
+                        onSelectServer = { server ->
+                            viewModel.selectServerOption(server, context, currentPositionMs)
                             showServerDialog = false
                         },
                         onDismiss = { showServerDialog = false }
                     )
                 }
 
-                if (showEpisodesDialog) {
+                if (showEpisodesDialog && isTvMedia && availableEpisodes.isNotEmpty()) {
                     EpisodesSheetDialog(
                         episodes = availableEpisodes,
                         currentEpisodeNumber = episode,
@@ -1239,7 +1577,7 @@ fun PlayerScreen(
 
                             Spacer(modifier = Modifier.height(16.dp))
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 if (state.canRetry) {
                                     Button(
                                         onClick = { viewModel.loadMedia(tmdbId, mediaType, season, episode, context) },
@@ -1253,16 +1591,16 @@ fun PlayerScreen(
                                     }
                                 }
 
-                                if (extractorWebView != null) {
+                                if (viewModel.availableEmbedServers.isNotEmpty()) {
                                     Button(
-                                        onClick = { showWebInspector = true },
+                                        onClick = { showServerDialog = true },
                                         colors = ButtonDefaults.colors(
                                             containerColor = Color(0xFF1E293B),
                                             focusedContainerColor = ThemeTokens.FocusGold
                                         ),
                                         shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
                                     ) {
-                                        Text("👁️ Web Inspector", fontSize = 12.sp, color = Color.White)
+                                        Text("Switch Server", fontSize = 12.sp, color = Color.White)
                                     }
                                 }
 
@@ -1277,113 +1615,214 @@ fun PlayerScreen(
                                     Text("Back", fontSize = 12.sp)
                                 }
                             }
-
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            LiveDebugTerminal(
-                                logs = liveLogs,
-                                modifier = Modifier
-                                    .fillMaxWidth(0.95f)
-                                    .height(250.dp)
-                            )
                         }
+                    }
+
+                    if (showServerDialog) {
+                        ServerSelectorDialog(
+                            embedServers = viewModel.availableEmbedServers,
+                            extractedStreams = availableStreams,
+                            activeServerId = null,
+                            onSelectServer = { server ->
+                                viewModel.selectServerOption(server, context)
+                                showServerDialog = false
+                            },
+                            onDismiss = { showServerDialog = false }
+                        )
                     }
                 }
             }
 
-            // ── 4. Fallback State ───────────────────────────────────────────────────
+            // ── 4. Interactive Web Player Fallback State ─────────────────────────────
             is PlayerUiState.WebViewFallback -> {
-                LaunchedEffect(Unit) {
-                    viewModel.loadMedia(tmdbId, mediaType, season, episode, context)
+                val webFallback = state
+                var currentEmbed by remember(webFallback.embedUrl) {
+                    mutableStateOf(
+                        EmbedServerOption(
+                            serverId = "fallback",
+                            serverName = webFallback.serverName,
+                            embedUrl = webFallback.embedUrl,
+                            wrapInIframe = webFallback.wrapInIframe
+                        )
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            android.webkit.WebView(ctx).apply {
+                                settings.apply {
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = true
+                                    databaseEnabled = true
+                                    mediaPlaybackRequiresUserGesture = false
+                                    javaScriptCanOpenWindowsAutomatically = false
+                                    setSupportMultipleWindows(false)
+                                    mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                    userAgentString = com.nate.tv.presentation.player.extractor.WebViewStreamExtractor.DESKTOP_USER_AGENT
+                                }
+                                webChromeClient = object : android.webkit.WebChromeClient() {
+                                    override fun onCreateWindow(
+                                        view: android.webkit.WebView?,
+                                        isDialog: Boolean,
+                                        isUserGesture: Boolean,
+                                        resultMsg: android.os.Message?
+                                    ): Boolean = false
+                                }
+                                webViewClient = object : android.webkit.WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: android.webkit.WebView?,
+                                        request: android.webkit.WebResourceRequest?
+                                    ): Boolean {
+                                        val u = request?.url?.toString() ?: return false
+                                        val scheme = request.url?.scheme?.lowercase() ?: ""
+                                        if (scheme != "http" && scheme != "https" && scheme != "about" && scheme != "blob") return true
+                                        val low = u.lowercase()
+                                        if (low.contains("iungv") || low.contains("acscdn") || low.contains("llvpn") ||
+                                            low.contains("tagivi") || low.contains("adplox") || low.contains("2embed.skin") ||
+                                            low.contains("popads") || low.contains("doubleclick") || u.endsWith(".apk")
+                                        ) return true
+                                        return false
+                                    }
+                                }
+                            }
+                        },
+                        update = { wv ->
+                            val targetTag = currentEmbed.embedUrl
+                            if (wv.tag != targetTag) {
+                                wv.tag = targetTag
+                                if (currentEmbed.wrapInIframe) {
+                                    val baseOrigin = Uri.parse(targetTag).let { "${it.scheme}://${it.host}/" }
+                                    val html = "<!DOCTYPE html><html><body style='margin:0;padding:0;background:#000;overflow:hidden;'><iframe src='$targetTag' allow='autoplay;fullscreen;encrypted-media' allowfullscreen style='width:100vw;height:100vh;border:0;display:block;'></iframe></body></html>"
+                                    wv.loadDataWithBaseURL(baseOrigin, html, "text/html", "UTF-8", null)
+                                } else {
+                                    wv.loadUrl(targetTag)
+                                }
+                            }
+                        },
+                        onRelease = { wv ->
+                            try {
+                                wv.stopLoading()
+                                wv.loadUrl("about:blank")
+                                wv.destroy()
+                            } catch (_: Exception) {}
+                        }
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(16.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xCC0B1120))
+                            .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🌐 ${currentEmbed.serverName}",
+                            color = ThemeTokens.FocusGold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Button(
+                            onClick = { showServerDialog = true },
+                            colors = ButtonDefaults.colors(
+                                containerColor = Color(0xFF1E293B),
+                                focusedContainerColor = ThemeTokens.FocusGold
+                            ),
+                            shape = ButtonDefaults.shape(RoundedCornerShape(6.dp))
+                        ) {
+                            Text("Server", fontSize = 11.sp, color = Color.White)
+                        }
+                        Button(
+                            onClick = { viewModel.loadMedia(tmdbId, mediaType, season, episode, context) },
+                            colors = ButtonDefaults.colors(
+                                containerColor = Color(0xFF1E293B),
+                                focusedContainerColor = ThemeTokens.FocusGold
+                            ),
+                            shape = ButtonDefaults.shape(RoundedCornerShape(6.dp))
+                        ) {
+                            Text("Native Player", fontSize = 11.sp, color = Color.White)
+                        }
+                        Button(
+                            onClick = onBack,
+                            colors = ButtonDefaults.colors(
+                                containerColor = Color(0xFF1E293B),
+                                focusedContainerColor = Color(0xFFDC2626)
+                            ),
+                            shape = ButtonDefaults.shape(RoundedCornerShape(6.dp))
+                        ) {
+                            Text("Back", fontSize = 11.sp, color = Color.White)
+                        }
+                    }
+
+                    if (showServerDialog) {
+                        ServerSelectorDialog(
+                            embedServers = webFallback.availableEmbedServers,
+                            extractedStreams = availableStreams,
+                            activeServerId = currentEmbed.serverId,
+                            onSelectServer = { server ->
+                                currentEmbed = server
+                                showServerDialog = false
+                            },
+                            onDismiss = { showServerDialog = false }
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-@Composable
-private fun LiveDebugTerminal(
-    logs: List<String>,
-    modifier: Modifier = Modifier
-) {
-    val listState = rememberLazyListState()
-    LaunchedEffect(logs.size) {
-        if (logs.isNotEmpty()) {
-            listState.animateScrollToItem(logs.size - 1)
+private fun applyQualityLock(exoPlayer: ExoPlayer, quality: String) {
+    val builder = exoPlayer.trackSelectionParameters.buildUpon()
+        .clearVideoSizeConstraints()
+    if (quality.contains("Auto", ignoreCase = true)) {
+        builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+    } else {
+        val targetH = when {
+            quality.contains("1080") -> 1080
+            quality.contains("720") -> 720
+            quality.contains("480") -> 480
+            else -> 720
         }
-    }
-
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xEE0B1120))
-            .border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "📺 Live Diagnostic Terminal (Logs)",
-                color = ThemeTokens.FocusGold,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
-            )
-            Text(
-                text = "${logs.size} events",
-                color = Color(0xFF94A3B8),
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace
-            )
+        val targetW = when (targetH) {
+            1080 -> 1920
+            720 -> 1280
+            else -> 854
         }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        if (logs.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Awaiting events...",
-                    color = Color.Gray,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                items(logs) { log ->
-                    val color = when {
-                        log.contains("❌") || log.contains("🚨") || log.contains("Error", ignoreCase = true) || log.contains("failed", ignoreCase = true) -> Color(0xFFF87171)
-                        log.contains("⚠️") || log.contains("Warn", ignoreCase = true) -> Color(0xFFFBBF24)
-                        log.contains("🎬") || log.contains("Ready", ignoreCase = true) || log.contains("Success", ignoreCase = true) -> Color(0xFF4ADE80)
-                        log.contains("⚡") -> Color(0xFF60A5FA)
-                        log.contains("🛡️") -> Color(0xFFA78BFA)
-                        log.contains("💬") -> Color(0xFFF472B6)
-                        log.contains("🌐") || log.contains("🕸️") || log.contains("http", ignoreCase = true) -> Color(0xFF38BDF8)
-                        else -> Color(0xFFCBD5E1)
+        var bestGroup: androidx.media3.common.TrackGroup? = null
+        var bestIdx = -1
+        var bestDiff = Int.MAX_VALUE
+        for (group in exoPlayer.currentTracks.groups) {
+            if (group.type == C.TRACK_TYPE_VIDEO) {
+                for (i in 0 until group.length) {
+                    if (!group.isTrackSupported(i)) continue
+                    val fmt = group.getTrackFormat(i)
+                    // Match by width OR height so 2.39:1 widescreen (e.g. 1920x800) maps properly to 1080p
+                    val diffH = if (fmt.height > 0) kotlin.math.abs(fmt.height - targetH) else Int.MAX_VALUE
+                    val diffW = if (fmt.width > 0) kotlin.math.abs(fmt.width - targetW) else Int.MAX_VALUE
+                    val diff = minOf(diffH, diffW)
+                    if (diff < bestDiff) {
+                        bestDiff = diff
+                        bestGroup = group.mediaTrackGroup
+                        bestIdx = i
                     }
-                    Text(
-                        text = log,
-                        color = color,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        lineHeight = 14.sp,
-                        modifier = Modifier.padding(vertical = 1.dp)
-                    )
                 }
             }
         }
+        if (bestGroup != null && bestIdx >= 0) {
+            builder.setOverrideForType(TrackSelectionOverride(bestGroup, bestIdx))
+        } else {
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        }
     }
+    exoPlayer.trackSelectionParameters = builder.build()
 }

@@ -3,10 +3,8 @@ package com.nate.tv.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,11 +20,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -38,8 +33,8 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.nate.core.common.theme.ThemeTokens
 import com.nate.core.domain.model.MediaItem
+import com.nate.tv.ui.theme.LocalAccentPalette
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -49,57 +44,57 @@ fun MovieCard(
     modifier: Modifier = Modifier,
     onFocused: ((MediaItem) -> Unit)? = null
 ) {
+    val palette = LocalAccentPalette.current
+    val context = LocalContext.current
     var isFocused by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = modifier
-            .width(140.dp)
-            .onFocusChanged {
-                isFocused = it.isFocused
-                if (it.isFocused) {
-                    onFocused?.invoke(mediaItem)
-                }
-            }
-            .graphicsLayer {
-                scaleX = if (isFocused) 1.08f else 1.0f
-                scaleY = if (isFocused) 1.08f else 1.0f
-            }
-            .clickable(onClick = onClick)
-            .focusable()
-    ) {
-        val posterUrl = remember(mediaItem.posterPath) {
-            val raw = mediaItem.posterPath
-            if (raw != null && raw.contains("/w500/")) {
-                raw.replace("/w500/", "/w342/")
-            } else if (raw != null && raw.contains("/original/")) {
-                raw.replace("/original/", "/w342/")
-            } else {
-                raw
-            }
+    val posterUrl = remember(mediaItem.posterPath) {
+        val raw = mediaItem.posterPath
+        when {
+            raw != null && raw.contains("/w500/") -> raw.replace("/w500/", "/w342/")
+            raw != null && raw.contains("/original/") -> raw.replace("/original/", "/w342/")
+            else -> raw
         }
+    }
 
-        val imageRequest = ImageRequest.Builder(LocalContext.current)
+    val imageRequest = remember(posterUrl, context) {
+        ImageRequest.Builder(context)
             .data(posterUrl)
             .size(342, 513)
             .crossfade(false)
             .build()
+    }
 
-        Box(
-            modifier = Modifier
-                .width(140.dp)
-                .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(ThemeTokens.SurfaceDarkBlue)
-                .drawWithContent {
-                    drawContent()
-                    if (isFocused) {
-                        drawRoundRect(
-                            color = Color(0xFFFFC107),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx())
-                        )
+    Column(
+        modifier = modifier
+            .width(142.dp)
+            .graphicsLayer {
+                val s = if (isFocused) 1.07f else 1.0f
+                scaleX = s
+                scaleY = s
+            }
+            .onFocusChanged {
+                val nowFocused = it.isFocused || it.hasFocus
+                if (nowFocused != isFocused) {
+                    isFocused = nowFocused
+                    if (nowFocused) {
+                        onFocused?.invoke(mediaItem)
                     }
                 }
+            }
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(142.dp)
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.cardSurface)
+                .border(
+                    width = if (isFocused) 3.dp else 1.dp,
+                    color = if (isFocused) palette.accent else Color.White.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(10.dp)
+                )
         ) {
             AsyncImage(
                 model = imageRequest,
@@ -108,53 +103,53 @@ fun MovieCard(
                 contentScale = ContentScale.Crop
             )
 
-            // Rating Badge (Top-Right)
             if (mediaItem.rating > 0.0) {
+                val formattedRating = remember(mediaItem.rating) {
+                    "★ ${String.format("%.1f", mediaItem.rating)}"
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(5.dp)
+                        .padding(6.dp)
                         .background(
-                            Color.Black.copy(alpha = 0.8f),
+                            Color.Black.copy(alpha = 0.82f),
                             RoundedCornerShape(4.dp)
                         )
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = "⭐ ${String.format("%.1f", mediaItem.rating)}",
-                        color = ThemeTokens.FocusGold,
+                        text = formattedRating,
+                        color = palette.accent,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
 
-            // Media Type Tag (Top-Left)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(5.dp)
+                    .padding(6.dp)
                     .background(
-                        if (mediaItem.mediaType == "tv") ThemeTokens.AccentBurgundy.copy(alpha = 0.85f)
-                        else ThemeTokens.PrimaryBlue.copy(alpha = 0.85f),
+                        if (isFocused) palette.accent else Color.Black.copy(alpha = 0.78f),
                         RoundedCornerShape(4.dp)
                     )
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = if (mediaItem.mediaType == "tv") "TV" else "MOVIE",
-                    color = ThemeTokens.TextWhite,
-                    fontSize = 8.sp,
-                    fontWeight = FontWeight.Bold
+                    text = if (mediaItem.mediaType == "tv") "TV" else "HD",
+                    color = if (isFocused) palette.onAccent else Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.ExtraBold
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(7.dp))
 
         Text(
             text = mediaItem.title,
-            color = if (isFocused) ThemeTokens.FocusGold else ThemeTokens.TextWhite,
+            color = if (isFocused) palette.accent else Color(0xFFE5E7EB),
             fontSize = 13.sp,
             fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
@@ -165,7 +160,7 @@ fun MovieCard(
         if (mediaItem.releaseYear.isNotEmpty()) {
             Text(
                 text = mediaItem.releaseYear,
-                color = ThemeTokens.TextGrey,
+                color = if (isFocused) Color.White.copy(alpha = 0.85f) else Color(0xFF9CA3AF),
                 fontSize = 11.sp,
                 modifier = Modifier.padding(horizontal = 2.dp)
             )

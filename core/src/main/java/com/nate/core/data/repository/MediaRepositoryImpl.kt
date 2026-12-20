@@ -199,6 +199,19 @@ class MediaRepositoryImpl @Inject constructor(
                     )
                 } ?: emptyList()
 
+                val castList = dto.credits?.cast
+                    ?.mapNotNull { it.name?.takeIf { n -> n.isNotBlank() } }
+                    ?.take(6)
+                    ?: emptyList()
+                val productionList = dto.productionCompanies
+                    ?.mapNotNull { it.name?.takeIf { n -> n.isNotBlank() } }
+                    ?.take(3)
+                    ?: emptyList()
+                val countryName = dto.productionCountries
+                    ?.mapNotNull { it.name?.takeIf { n -> n.isNotBlank() } }
+                    ?.firstOrNull()
+                    ?: dto.originCountry?.firstOrNull()
+
                 com.nate.core.domain.model.MediaDetail(
                     mediaItem = mediaItem,
                     numberOfSeasons = dto.numberOfSeasons ?: seasonsInfo.size,
@@ -207,7 +220,10 @@ class MediaRepositoryImpl @Inject constructor(
                     runtime = mediaItem.runtime,
                     tagline = dto.tagline,
                     seasons = seasonsInfo,
-                    similar = similar
+                    similar = similar,
+                    cast = castList,
+                    production = productionList,
+                    country = countryName
                 )
             }
         } catch (_: Exception) {
@@ -291,13 +307,17 @@ class MediaRepositoryImpl @Inject constructor(
             genres = emptyList(),
             rating = voteAverage ?: 0.0,
             runtime = null,
-            mediaType = detectedType
+            mediaType = detectedType,
+            releaseDate = rawDate.ifBlank { null }
         )
     }
 
     private fun com.nate.core.data.api.TmdbDetailDto.toDomain(forcedType: String): MediaItem {
         val rawDate = releaseDate ?: firstAirDate ?: ""
-        val runtimeStr = runtime?.let { "${it / 60}h ${it % 60}m" }
+        val runtimeMins = runtime ?: episodeRunTime?.firstOrNull()
+        val runtimeStr = runtimeMins?.let {
+            if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m"
+        }
         return MediaItem(
             tmdbId = id.toString(),
             title = title ?: name ?: "Untitled",
@@ -308,7 +328,8 @@ class MediaRepositoryImpl @Inject constructor(
             genres = genres?.map { it.name } ?: emptyList(),
             rating = voteAverage ?: 0.0,
             runtime = runtimeStr,
-            mediaType = forcedType
+            mediaType = forcedType,
+            releaseDate = rawDate.ifBlank { null }
         )
     }
 
@@ -358,6 +379,12 @@ class MediaRepositoryImpl @Inject constructor(
     ): PlaybackResume? = withContext(Dispatchers.IO) {
         val compositeId = PlaybackResumeEntity.buildId(tmdbId, season, episode)
         playbackResumeDao.getPlaybackResumeById(compositeId)?.toDomain()
+    }
+
+    override suspend fun getLatestPlaybackResume(
+        tmdbId: String
+    ): PlaybackResume? = withContext(Dispatchers.IO) {
+        playbackResumeDao.getLatestPlaybackResume(tmdbId)?.toDomain()
     }
 
     override suspend fun savePlaybackResume(item: PlaybackResume) = withContext(Dispatchers.IO) {

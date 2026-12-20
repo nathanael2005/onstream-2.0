@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
@@ -22,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -31,13 +33,15 @@ import java.net.InetAddress
 import java.util.Collections
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Production-Hardened Headless Background Multi-Server Stream & Subtitle Interceptor.
  *
  * Runs invisibly on applicationContext in the background, executes client-side JavaScript,
- * drops ad/crypto-miner requests, bypasses SSL chain mismatches, detects and skips CAPTCHAs,
- * and intercepts raw HLS (.m3u8) / MP4 streams and sidecar (.vtt / .srt) subtitles with matching HTTP headers.
+ * blocks ad/popunder/telemetry scripts, bypasses anti-devtools traps, automatically upgrades
+ * VidSrc /plp/ JPEG-wrapped streams to clean /pli/ raw MPEG-TS playlists, and intercepts
+ * HLS (.m3u8 / /pli/ / /plp/), DASH (.mpd), MP4 streams and sidecar (.vtt / .srt) subtitles.
  */
 class WebViewStreamExtractor(
     private val context: Context,
@@ -47,88 +51,140 @@ class WebViewStreamExtractor(
     private val onStatusUpdate: (serverName: String, progressText: String) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val appContext = context.applicationContext
     private var webView: WebView? = null
     private val isExtracted = AtomicBoolean(false)
     private val isAdvancing = AtomicBoolean(false)
+    private val extractionGeneration = AtomicInteger(0)
     private var currentAttemptIndex = 0
     private var embedSources: List<EmbedCandidate> = emptyList()
     private var timeoutRunnable: Runnable? = null
     private var nativeTapRunnable: Runnable? = null
 
-    // Track intercepted sidecar subtitles during extraction
     private val interceptedSubtitles = Collections.synchronizedList(mutableListOf<SubtitleLink>())
     private val interceptedSubtitleUrls = Collections.synchronizedSet(mutableSetOf<String>())
+    private val attemptedCandidateUrls = Collections.synchronizedSet(mutableSetOf<String>())
 
     companion object {
-        const val DESKTOP_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        const val DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+        private const val CANDIDATE_TIMEOUT_MS = 12_000L
+
+        private val VIDSRC_PL_REGEX =
+            Regex("/pl[aip]?/[A-Za-z0-9_-]{30,180}(?:/[0-9a-f]{32})?(?:[/?#]|$)", RegexOption.IGNORE_CASE)
 
         @SuppressLint("StaticFieldLeak")
         private var sharedWebView: WebView? = null
+
+        fun buildCandidates(
+            tmdbId: String,
+            mediaType: String,
+            season: Int?,
+            episode: Int?
+        ): List<EmbedCandidate> {
+            val s = season ?: 1
+            val ep = episode ?: 1
+            val isTv = mediaType.equals("tv", ignoreCase = true) ||
+                mediaType.contains("tv", ignoreCase = true) ||
+                mediaType.contains("show", ignoreCase = true) ||
+                season != null
+
+            return listOf(
+                EmbedCandidate(
+                    serverId = "vidsrc_sh",
+                    serverName = "🎬 VidSrc Core",
+                    embedUrl = if (isTv) "https://vidsrc.sh/embed/tv/$tmdbId/$s-$ep" else "https://vidsrc.sh/embed/movie/$tmdbId"
+                ),
+                EmbedCandidate(
+                    serverId = "vidsrc_to",
+                    serverName = "🎬 VidSrc Cinema",
+                    embedUrl = if (isTv) "https://vidsrc.to/embed/tv/$tmdbId/$s/$ep" else "https://vidsrc.to/embed/movie/$tmdbId"
+                ),
+                EmbedCandidate(
+                    serverId = "vsembed_ru",
+                    serverName = "🎬 VsEmbed Mirror",
+                    embedUrl = if (isTv) "https://vsembed.ru/embed/tv/$tmdbId/$s-$ep" else "https://vsembed.ru/embed/movie/$tmdbId"
+                ),
+                EmbedCandidate(
+                    serverId = "2embed_cc",
+                    serverName = "📺 2Embed HD",
+                    embedUrl = if (isTv) "https://www.2embed.cc/embedtv/$tmdbId&s=$s&e=$ep" else "https://www.2embed.cc/embed/$tmdbId",
+                    wrapInIframe = true
+                ),
+                EmbedCandidate(
+                    serverId = "vidlink_pro",
+                    serverName = "⚡ VidLink 1080p",
+                    embedUrl = if (isTv) "https://vidlink.pro/tv/$tmdbId/$s/$ep" else "https://vidlink.pro/movie/$tmdbId"
+                ),
+                EmbedCandidate(
+                    serverId = "vidfast_vc",
+                    serverName = "⚡ VidFast HD",
+                    embedUrl = if (isTv) "https://vidfast.vc/tv/$tmdbId/$s/$ep" else "https://vidfast.vc/movie/$tmdbId"
+                ),
+                EmbedCandidate(
+                    serverId = "vidnest_fun",
+                    serverName = "💎 VidNest",
+                    embedUrl = if (isTv) "https://vidnest.fun/tv/$tmdbId/$s/$ep" else "https://vidnest.fun/movie/$tmdbId"
+                ),
+                EmbedCandidate(
+                    serverId = "cinemaos_tech",
+                    serverName = "💎 CinemaOS",
+                    embedUrl = if (isTv) "https://cinemaos.tech/player/$tmdbId/$s/$ep" else "https://cinemaos.tech/player/$tmdbId"
+                )
+            )
+        }
     }
 
     data class EmbedCandidate(
         val serverId: String,
         val serverName: String,
-        val embedUrl: String
+        val embedUrl: String,
+        val wrapInIframe: Boolean = false
     )
 
     fun startExtraction(
         tmdbId: String,
         mediaType: String,
         season: Int?,
-        episode: Int?
+        episode: Int?,
+        startIndex: Int = 0
     ) {
-        val s = season ?: 1
-        val ep = episode ?: 1
-        val isTv = mediaType.equals("tv", ignoreCase = true) || mediaType.contains("show", ignoreCase = true) || season != null
+        val candidates = buildCandidates(tmdbId, mediaType, season, episode)
+        startExtractionWithCandidates(candidates, startIndex)
+    }
 
-        // Multi-Server Provider Pool (Prioritized by speed, stability, and live stream availability)
-        embedSources = listOf(
-            EmbedCandidate(
-                serverId = "vidsrc_sh",
-                serverName = "VidSrc Core",
-                embedUrl = if (isTv) "https://vidsrc.sh/embed/tv/$tmdbId/$s-$ep" else "https://vidsrc.sh/embed/movie/$tmdbId"
-            ),
-            EmbedCandidate(
-                serverId = "vidsrc_to",
-                serverName = "VidSrc Cinema",
-                embedUrl = if (isTv) "https://vidsrc.to/embed/tv/$tmdbId/$s/$ep" else "https://vidsrc.to/embed/movie/$tmdbId"
-            ),
-            EmbedCandidate(
-                serverId = "vidsrc_pm",
-                serverName = "VidSrc PM",
-                embedUrl = if (isTv) "https://vidsrc.pm/embed/tv/$tmdbId/$s/$ep" else "https://vidsrc.pm/embed/movie/$tmdbId"
-            ),
-            EmbedCandidate(
-                serverId = "videasy_to",
-                serverName = "VidEasy Ultra HD",
-                embedUrl = if (isTv) "https://player.videasy.to/tv/$tmdbId/$s/$ep?overlay=true" else "https://player.videasy.to/movie/$tmdbId?overlay=true"
-            ),
-            EmbedCandidate(
-                serverId = "vidlink_pro",
-                serverName = "VidLink 1080p Ultra",
-                embedUrl = if (isTv) "https://vidlink.pro/tv/$tmdbId/$s/$ep" else "https://vidlink.pro/movie/$tmdbId"
-            ),
-            EmbedCandidate(
-                serverId = "multiembed",
-                serverName = "MultiEmbed HD",
-                embedUrl = if (isTv) "https://multiembed.mov/?video_id=$tmdbId&tmdb=1&s=$s&e=$ep" else "https://multiembed.mov/?video_id=$tmdbId&tmdb=1"
-            ),
-            EmbedCandidate(
-                serverId = "autoembed_to",
-                serverName = "AutoEmbed Mirror",
-                embedUrl = if (isTv) "https://autoembed.to/tv/tmdb/$tmdbId/$s/$ep" else "https://autoembed.to/movie/tmdb/$tmdbId"
-            )
-        )
-
+    fun startExtractionWithCandidates(
+        candidates: List<EmbedCandidate>,
+        startIndex: Int = 0
+    ) {
+        embedSources = candidates
         isExtracted.set(false)
         isAdvancing.set(false)
-        currentAttemptIndex = 0
+        extractionGeneration.incrementAndGet()
+        currentAttemptIndex = startIndex.coerceIn(0, (candidates.size - 1).coerceAtLeast(0))
         interceptedSubtitles.clear()
         interceptedSubtitleUrls.clear()
+        attemptedCandidateUrls.clear()
 
         mainHandler.post {
+            initHeadlessWebView()
+            tryNextCandidate()
+        }
+    }
+
+    fun startCandidateByServerId(serverId: String) {
+        val idx = embedSources.indexOfFirst { it.serverId == serverId }
+        if (idx == -1) return
+        mainHandler.post {
+            stopPeriodicNativeTaps()
+            timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            isExtracted.set(false)
+            isAdvancing.set(false)
+            extractionGeneration.incrementAndGet()
+            interceptedSubtitles.clear()
+            interceptedSubtitleUrls.clear()
+            attemptedCandidateUrls.clear()
+            currentAttemptIndex = idx
             initHeadlessWebView()
             tryNextCandidate()
         }
@@ -153,29 +209,10 @@ class WebViewStreamExtractor(
                 wv!!.apply {
                     layoutParams = android.view.ViewGroup.LayoutParams(1280, 720)
                     layout(0, 0, 1280, 720)
-
-                    // 1. Standard window hardware acceleration without heavy offscreen GPU layer (prevents PowerVR GPU crash)
                     setLayerType(android.view.View.LAYER_TYPE_NONE, null)
 
-                    // 2. Attach WebChromeClient (Required for TV JS execution & media elements)
-                    webChromeClient = object : android.webkit.WebChromeClient() {
-                        override fun onCreateWindow(
-                            view: WebView?,
-                            isDialog: Boolean,
-                            isUserGesture: Boolean,
-                            resultMsg: android.os.Message?
-                        ): Boolean {
-                            AppLogger.stream("🛡️ Blocked popup window creation")
-                            return false
-                        }
-
-                        override fun onCloseWindow(window: WebView?) {
-                            AppLogger.stream("🛡️ Blocked window.close()")
-                        }
-                    }
-
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
                     }
 
                     settings.apply {
@@ -189,19 +226,18 @@ class WebViewStreamExtractor(
                         setSupportMultipleWindows(false)
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         userAgentString = DESKTOP_USER_AGENT
-                        cacheMode = WebSettings.LOAD_NO_CACHE
+                        cacheMode = WebSettings.LOAD_DEFAULT
                     }
                 }
                 sharedWebView = wv
             } else {
-                // Prepare existing persistent WebView for next extraction
                 wv.stopLoading()
                 (wv.parent as? android.view.ViewGroup)?.removeView(wv)
                 wv.clearHistory()
+                wv.onResume()
                 wv.resumeTimers()
             }
 
-            // wv is guaranteed non-null here (either just created above or reused from sharedWebView)
             val nonNullWv: WebView = wv!!
 
             nonNullWv.addJavascriptInterface(
@@ -219,6 +255,20 @@ class WebViewStreamExtractor(
             nonNullWv.webViewClient = createWebViewClient()
 
             nonNullWv.webChromeClient = object : android.webkit.WebChromeClient() {
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: android.os.Message?
+                ): Boolean {
+                    AppLogger.stream("🛡️ Blocked popup window creation")
+                    return false
+                }
+
+                override fun onCloseWindow(window: WebView?) {
+                    AppLogger.stream("🛡️ Blocked window.close()")
+                }
+
                 override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
                     consoleMessage?.let {
                         val msg = it.message()
@@ -231,7 +281,7 @@ class WebViewStreamExtractor(
                             AppLogger.web("⚠️ JS Warn: $msg ($src:$line)")
                         } else if (msg.contains("player", true) || msg.contains("stream", true) ||
                             msg.contains("m3u8", true) || msg.contains("source", true) ||
-                            msg.contains("vs", true) || msg.contains("token", true)
+                            msg.contains("plp", true) || msg.contains("token", true)
                         ) {
                             AppLogger.web("💬 JS: $msg ($src:$line)")
                         }
@@ -249,9 +299,8 @@ class WebViewStreamExtractor(
             this.webView = nonNullWv
             onWebViewCreated?.invoke(nonNullWv)
 
-            // Force-Enable Third-Party Cookies
             try {
-                android.webkit.CookieManager.getInstance().apply {
+                CookieManager.getInstance().apply {
                     setAcceptCookie(true)
                     setAcceptThirdPartyCookies(nonNullWv, true)
                 }
@@ -273,21 +322,25 @@ class WebViewStreamExtractor(
                 handler?.proceed()
             }
 
-            private fun handleUrlOverride(reqUrl: android.net.Uri?): Boolean {
+            private fun handleUrlOverride(reqUrl: android.net.Uri?, isForMainFrame: Boolean): Boolean {
                 if (reqUrl == null) return false
                 val urlStr = reqUrl.toString()
                 val scheme = reqUrl.scheme?.lowercase() ?: ""
 
                 if (scheme == "data") {
                     try {
-                        if (urlStr.contains("video/mp4", ignoreCase = true) || urlStr.contains(".m3u8", ignoreCase = true) || urlStr.contains(".mp4", ignoreCase = true)) {
+                        if (urlStr.contains("video/mp4", ignoreCase = true) ||
+                            urlStr.contains(".m3u8", ignoreCase = true) ||
+                            urlStr.contains(".mp4", ignoreCase = true)
+                        ) {
                             if (urlStr.contains("base64,")) {
                                 val b64 = urlStr.substringAfter("base64,").substringBefore("\"").substringBefore("'")
                                 val decoded = String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT))
-                                val matcher = java.util.regex.Pattern.compile("https?://[^\"'\\s]+\\.(?:mp4|m3u8|mpd)[^\"'\\s]*").matcher(decoded)
+                                val matcher = java.util.regex.Pattern
+                                    .compile("https?://[^\"'\\s]+\\.(?:mp4|m3u8|mpd)[^\"'\\s]*")
+                                    .matcher(decoded)
                                 if (matcher.find()) {
-                                    val streamUrl = matcher.group()
-                                    handlePotentialStream(streamUrl, emptyMap())
+                                    handlePotentialStream(matcher.group(), emptyMap())
                                 }
                             }
                         }
@@ -317,9 +370,9 @@ class WebViewStreamExtractor(
                     return true
                 }
 
-                // Strict Ad Hijack Guard: Never allow top frame navigation to untrusted third-party ad networks
-                if (!isAllowedStreamingDomain(host) && !isMediaStream(urlStr) && !isSubtitleTrack(urlStr)) {
-                    AppLogger.stream("🛡️ Blocked ad redirect/hijack navigation ($host): $reqUrl")
+                // Only guard top-level frame navigations against ad hijacks; allow rotating child iframe player hosts
+                if (isForMainFrame && !isAllowedStreamingDomain(host) && !isMediaStream(urlStr) && !isSubtitleTrack(urlStr)) {
+                    AppLogger.stream("🛡️ Blocked top-frame hijack redirect ($host): $reqUrl")
                     return true
                 }
 
@@ -330,7 +383,7 @@ class WebViewStreamExtractor(
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
-                return handleUrlOverride(request?.url)
+                return handleUrlOverride(request?.url, request?.isForMainFrame ?: false)
             }
 
             @Deprecated("Deprecated in Java")
@@ -338,7 +391,7 @@ class WebViewStreamExtractor(
                 view: WebView?,
                 url: String?
             ): Boolean {
-                return handleUrlOverride(url?.let { android.net.Uri.parse(it) })
+                return handleUrlOverride(url?.let { android.net.Uri.parse(it) }, isForMainFrame = true)
             }
 
             override fun shouldInterceptRequest(
@@ -352,14 +405,17 @@ class WebViewStreamExtractor(
                     return super.shouldInterceptRequest(view, request)
                 }
 
+                if (lower.contains("disable-devtool") || lower.contains("devtools-detector")) {
+                    return jsStubResponse(
+                        "window.DisableDevtool=function(){return {isDevTool:false}};window.disableDevtool=window.DisableDevtool;"
+                    )
+                }
+
+                if (lower.contains("wvdetect.js") || lower.contains("adcheck.js")) {
+                    return jsStubResponse("/* ok */")
+                }
+
                 if (isAdOrMiner(url)) {
-                    if (lower.contains("disable-devtool") || lower.contains("devtools-detector")) {
-                        return WebResourceResponse(
-                            "application/javascript",
-                            "UTF-8",
-                            ByteArrayInputStream("window.DisableDevtool=function(){return {isDevTool:false}};window.disableDevtool=window.DisableDevtool;".toByteArray(Charsets.UTF_8))
-                        )
-                    }
                     return emptyResponse()
                 }
 
@@ -373,40 +429,68 @@ class WebViewStreamExtractor(
                     handlePotentialStream(url, requestHeaders)
                 }
 
-                // Rewrite embed/landing pages to force autoStart & autoplay without requiring a click
-                if (lower.contains("orchestranova") || lower.contains("landing") ||
-                    lower.contains("vsembed") || lower.contains("vidsrc") ||
-                    lower.contains("/embed/tv/") || lower.contains("/embed/movie/")
-                ) {
+                // Only rewrite VidSrc landing iframe HTML (/embed/movie/ or /embed/tv/, never /embed/player/ or .php/.js)
+                // so autoStart is forced on without duplicating top-level or API requests.
+                val isEmbedLanding = (lower.contains("/embed/movie/") || lower.contains("/embed/tv/")) &&
+                    !lower.contains("/embed/player/") &&
+                    !lower.contains(".php") &&
+                    !lower.contains(".js") &&
+                    !lower.contains("vidsrc.sh") &&
+                    !lower.contains("vidsrc.to") &&
+                    !lower.contains("vsembed.ru") &&
+                    !lower.contains("2embed.")
+
+                if (isEmbedLanding) {
                     val accept = request.requestHeaders?.get("Accept")?.lowercase() ?: ""
-                    if (request.isForMainFrame || accept.contains("text/html") || lower.contains(".php") || !lower.contains(".")) {
+                    if (!request.isForMainFrame && (accept.contains("text/html") || accept.isEmpty() || accept.contains("*/*"))) {
                         try {
                             val reqBuilder = Request.Builder().url(url)
-                            request.requestHeaders?.forEach { (k, v) -> reqBuilder.addHeader(k, v) }
-                            if (!reqBuilder.build().headers.names().contains("User-Agent")) {
+                            request.requestHeaders?.forEach { (k, v) ->
+                                if (!k.equals("Accept-Encoding", ignoreCase = true)) {
+                                    reqBuilder.addHeader(k, v)
+                                }
+                            }
+                            if (!reqBuilder.build().headers.names().any { it.equals("User-Agent", ignoreCase = true) }) {
                                 reqBuilder.addHeader("User-Agent", DESKTOP_USER_AGENT)
                             }
-                            val resp = httpClient.newCall(reqBuilder.build()).execute()
-                            if (resp.isSuccessful) {
-                                val rawHtml = resp.body?.string() ?: ""
-                                if (rawHtml.contains("autoStart") || rawHtml.contains("playerUrl") || rawHtml.contains("bigPlay")) {
-                                    val modifiedHtml = rawHtml
-                                        .replace("\"autoStart\":false", "\"autoStart\":true")
-                                        .replace("\"autoStart\": false", "\"autoStart\": true")
-                                        .replace("autoStart:false", "autoStart:true")
-                                        .replace("autoStart: false", "autoStart: true")
-                                        .replace("\"autoNext\":false", "\"autoNext\":true")
-                                        .replace("\"landing\":true", "\"landing\":false")
-                                        .replace("\"landing\": true", "\"landing\": false")
-                                    AppLogger.stream("🚀 Force-enabled autoStart in embed HTML: $url")
-                                    return WebResourceResponse(
-                                        "text/html",
-                                        "UTF-8",
-                                        200,
-                                        "OK",
-                                        mapOf("Access-Control-Allow-Origin" to "*"),
-                                        ByteArrayInputStream(modifiedHtml.toByteArray(Charsets.UTF_8))
-                                    )
+                            try {
+                                val cookies = CookieManager.getInstance().getCookie(url)
+                                if (!cookies.isNullOrBlank()) {
+                                    reqBuilder.header("Cookie", cookies)
+                                }
+                            } catch (_: Exception) {}
+
+                            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                                // Forward any Set-Cookie headers back into WebView's CookieManager
+                                try {
+                                    val cm = CookieManager.getInstance()
+                                    resp.headers("Set-Cookie").forEach { cookie ->
+                                        cm.setCookie(url, cookie)
+                                    }
+                                } catch (_: Exception) {}
+
+                                val contentType = resp.header("Content-Type") ?: "text/html"
+                                if (resp.isSuccessful && contentType.contains("text/html", ignoreCase = true)) {
+                                    val rawHtml = resp.body?.string() ?: ""
+                                    if (rawHtml.contains("autoStart") || rawHtml.contains("bigPlay")) {
+                                        val modifiedHtml = rawHtml
+                                            .replace("\"autoStart\":false", "\"autoStart\":true")
+                                            .replace("\"autoStart\": false", "\"autoStart\": true")
+                                            .replace("autoStart:false", "autoStart:true")
+                                            .replace("autoStart: false", "autoStart: true")
+                                            .replace("\"autoNext\":false", "\"autoNext\":true")
+                                            .replace("\"landing\":true", "\"landing\":false")
+                                            .replace("\"landing\": true", "\"landing\": false")
+                                        AppLogger.stream("🚀 Force-enabled autoStart in embed HTML: $url")
+                                        return WebResourceResponse(
+                                            "text/html",
+                                            "UTF-8",
+                                            200,
+                                            "OK",
+                                            mapOf("Access-Control-Allow-Origin" to "*"),
+                                            ByteArrayInputStream(modifiedHtml.toByteArray(Charsets.UTF_8))
+                                        )
+                                    }
                                 }
                             }
                         } catch (e: Exception) {
@@ -429,6 +513,7 @@ class WebViewStreamExtractor(
                 error: WebResourceError?
             ) {
                 super.onReceivedError(view, request, error)
+                val gen = extractionGeneration.get()
                 if (request?.isForMainFrame == true && !isExtracted.get()) {
                     val errDesc = error?.description ?: "Connection failure"
                     val errCode = error?.errorCode ?: 0
@@ -436,12 +521,12 @@ class WebViewStreamExtractor(
                         AppLogger.web("Ignored non-fatal SSL error for ${request.url}")
                         return
                     }
-                    AppLogger.stream("⚠️ Main frame failed to load ($errCode: $errDesc) for ${request.url}. Advancing in 2.5s...")
+                    AppLogger.stream("⚠️ Main frame failed to load ($errCode: $errDesc) for ${request.url}. Advancing in 1.5s...")
                     mainHandler.postDelayed({
-                        if (!isExtracted.get()) {
+                        if (gen == extractionGeneration.get() && !isExtracted.get()) {
                             advanceToNextCandidate()
                         }
-                    }, 2500)
+                    }, 1500)
                 }
             }
 
@@ -451,6 +536,7 @@ class WebViewStreamExtractor(
                 errorResponse: WebResourceResponse?
             ) {
                 super.onReceivedHttpError(view, request, errorResponse)
+                val gen = extractionGeneration.get()
                 val code = errorResponse?.statusCode ?: 0
                 val reason = errorResponse?.reasonPhrase ?: ""
                 if (request?.isForMainFrame == true && !isExtracted.get()) {
@@ -458,7 +544,7 @@ class WebViewStreamExtractor(
                     if (code in 400..599) {
                         AppLogger.stream("⚠️ Provider rejected main frame with HTTP $code ($reason). Advancing...")
                         mainHandler.postDelayed({
-                            if (!isExtracted.get()) {
+                            if (gen == extractionGeneration.get() && !isExtracted.get()) {
                                 advanceToNextCandidate()
                             }
                         }, 500)
@@ -486,11 +572,12 @@ class WebViewStreamExtractor(
                 onWebViewCreated?.invoke(null)
                 webView = null
                 sharedWebView = null
+                val gen = extractionGeneration.get()
                 mainHandler.post {
                     try {
                         view?.destroy()
                     } catch (_: Exception) {}
-                    if (!isExtracted.get()) {
+                    if (gen == extractionGeneration.get() && !isExtracted.get()) {
                         advanceToNextCandidate()
                     }
                 }
@@ -501,10 +588,11 @@ class WebViewStreamExtractor(
 
     private fun startPeriodicNativeTaps() {
         stopPeriodicNativeTaps()
+        val gen = extractionGeneration.get()
         val runnable = object : Runnable {
             private var count = 0
             override fun run() {
-                if (isExtracted.get() || count >= 8) return
+                if (gen != extractionGeneration.get() || isExtracted.get() || count >= 3) return
                 count++
                 val wv = webView
                 if (wv != null && wv.width > 0 && wv.height > 0) {
@@ -520,11 +608,12 @@ class WebViewStreamExtractor(
                         up.recycle()
                     } catch (_: Exception) {}
                 }
-                mainHandler.postDelayed(this, 1000)
+                mainHandler.postDelayed(this, 3500)
             }
         }
         nativeTapRunnable = runnable
-        mainHandler.postDelayed(runnable, 1200)
+        // Wait 4s before first gentle tap so auto-starting players don't get hit on an ad popunder layer
+        mainHandler.postDelayed(runnable, 4000)
     }
 
     private fun stopPeriodicNativeTaps() {
@@ -534,6 +623,7 @@ class WebViewStreamExtractor(
 
     private fun tryNextCandidate() {
         if (isExtracted.get()) return
+        val gen = extractionGeneration.get()
 
         if (currentAttemptIndex >= embedSources.size) {
             AppLogger.stream("All stream extraction candidates exhausted.")
@@ -543,12 +633,33 @@ class WebViewStreamExtractor(
             return
         }
 
+        if (webView == null) {
+            initHeadlessWebView()
+        }
+
         val candidate = embedSources[currentAttemptIndex]
-        onStatusUpdate(candidate.serverName, "Negotiating tokens & resolving native stream (${candidate.serverName})...")
+        onStatusUpdate(candidate.serverName, "Resolving stream from ${candidate.serverName}...")
         AppLogger.stream("Sniffing provider [${currentAttemptIndex + 1}/${embedSources.size}]: ${candidate.serverName} -> ${candidate.embedUrl}")
 
         try {
-            webView?.loadUrl(candidate.embedUrl)
+            val wv = webView
+            if (wv == null) {
+                advanceToNextCandidate()
+                return
+            }
+            if (candidate.wrapInIframe) {
+                val baseOrigin = android.net.Uri.parse(candidate.embedUrl).let { "${it.scheme}://${it.host}/" }
+                val wrapperHtml = """
+                    <!DOCTYPE html>
+                    <html><body style="margin:0;padding:0;background:#000;overflow:hidden;">
+                    <iframe src="${candidate.embedUrl}" allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+                            allowfullscreen style="width:100vw;height:100vh;border:0;display:block;"></iframe>
+                    </body></html>
+                """.trimIndent()
+                wv.loadDataWithBaseURL(baseOrigin, wrapperHtml, "text/html", "UTF-8", null)
+            } else {
+                wv.loadUrl(candidate.embedUrl)
+            }
             startPeriodicNativeTaps()
         } catch (e: Exception) {
             AppLogger.error("Failed to load candidate URL in headless WebView", e)
@@ -558,12 +669,12 @@ class WebViewStreamExtractor(
 
         timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         timeoutRunnable = Runnable {
-            if (!isExtracted.get()) {
-                AppLogger.stream("Candidate ${candidate.serverName} timed out after 15s. Advancing...")
+            if (gen == extractionGeneration.get() && !isExtracted.get()) {
+                AppLogger.stream("Candidate ${candidate.serverName} timed out after ${CANDIDATE_TIMEOUT_MS / 1000}s. Advancing...")
                 advanceToNextCandidate()
             }
         }
-        mainHandler.postDelayed(timeoutRunnable!!, 15000)
+        mainHandler.postDelayed(timeoutRunnable!!, CANDIDATE_TIMEOUT_MS)
     }
 
     fun advanceToNextCandidate() {
@@ -578,8 +689,10 @@ class WebViewStreamExtractor(
         }
         stopPeriodicNativeTaps()
         timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        extractionGeneration.incrementAndGet()
         interceptedSubtitles.clear()
         interceptedSubtitleUrls.clear()
+        attemptedCandidateUrls.clear()
 
         currentAttemptIndex++
         if (currentAttemptIndex >= embedSources.size) {
@@ -597,10 +710,13 @@ class WebViewStreamExtractor(
         webView?.loadUrl("about:blank")
         webView?.clearHistory()
 
+        val gen = extractionGeneration.get()
         mainHandler.postDelayed({
             isAdvancing.set(false)
-            tryNextCandidate()
-        }, 350)
+            if (gen == extractionGeneration.get()) {
+                tryNextCandidate()
+            }
+        }, 300)
     }
 
     fun skipCurrentCandidate() {
@@ -608,10 +724,11 @@ class WebViewStreamExtractor(
     }
 
     private fun captureSubtitle(subtitleUrl: String, explicitLang: String? = null, explicitLabel: String? = null) {
+        if (subtitleUrl.contains("thumbnails.vtt", ignoreCase = true)) return
         if (interceptedSubtitleUrls.add(subtitleUrl)) {
             val lower = subtitleUrl.lowercase()
             val format = if (lower.contains(".srt")) "SRT" else "VTT"
-            
+
             val lang = explicitLang ?: when {
                 lower.contains("/en") || lower.contains("_en") || lower.contains("eng") -> "en"
                 lower.contains("/am") || lower.contains("_am") || lower.contains("amh") -> "am"
@@ -662,97 +779,160 @@ class WebViewStreamExtractor(
         null
     }
 
+    // Use system DNS first to match WebView's IP family/CDN POP (critical for IP-bound tokens),
+    // falling back to Google DoH only when ISP DNS fails to resolve a host.
+    private val hybridDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            return try {
+                Dns.SYSTEM.lookup(hostname)
+            } catch (e: Exception) {
+                dohDns?.lookup(hostname) ?: throw e
+            }
+        }
+    }
+
     private val httpClient = OkHttpClient.Builder()
-        .apply { dohDns?.let { dns(it) } }
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
+        .dns(hybridDns)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
         .build()
 
-    private fun isRealStream(url: String, headers: Map<String, String>): Boolean {
-        // 1. Instantly accept blob: URLs
+    private fun isHlsUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains(".m3u8") ||
+            lower.contains("/hls/") ||
+            lower.contains("master.m3u8") ||
+            lower.contains("index.m3u8") ||
+            lower.contains("playlist.m3u8") ||
+            lower.contains("chunklist") ||
+            VIDSRC_PL_REGEX.containsMatchIn(url)
+    }
+
+    /**
+     * Validates a candidate media URL and upgrades VidSrc /plp/ JPEG-wrapped playlists
+     * to unwrapped /pli/ MPEG-TS playlists when available.
+     * Returns the verified (possibly upgraded) stream URL, or null if invalid/pre-roll ad.
+     */
+    private fun resolveRealStreamUrl(url: String, headers: Map<String, String>): String? {
         if (url.startsWith("blob:", ignoreCase = true)) {
-            return true
+            return url
         }
 
-        // 2. Reject non-HTTP protocols (e.g. wss://, ws://, data:, file:) before OkHttp crashes
         if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
-            return false
+            return null
+        }
+
+        val candidate = embedSources.getOrNull(currentAttemptIndex) ?: embedSources.firstOrNull()
+        val refererDefault = candidate?.embedUrl ?: "https://vidsrc.sh/"
+
+        fun buildReq(targetUrl: String, rangeHeader: Boolean): Request {
+            val rb = Request.Builder().url(targetUrl)
+            headers.forEach { (k, v) ->
+                if (!k.equals("Accept-Encoding", ignoreCase = true)) rb.addHeader(k, v)
+            }
+            if (!headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
+                rb.addHeader("User-Agent", DESKTOP_USER_AGENT)
+            }
+            if (!headers.keys.any { it.equals("Referer", ignoreCase = true) }) {
+                if (targetUrl.contains("mooncase", ignoreCase = true) || targetUrl.contains("hakuna", ignoreCase = true)) {
+                    rb.addHeader("Referer", "https://bcdn.hakunaymatata.com/")
+                } else {
+                    rb.addHeader("Referer", refererDefault)
+                }
+            }
+            if (rangeHeader) {
+                rb.addHeader("Range", "bytes=0-1024")
+            }
+            return rb.build()
+        }
+
+        // If VidSrc emitted /plp/ (JPEG-wrapped segments), try upgrading to /pli/ (clean MPEG-TS segments)
+        if (url.contains("/plp/", ignoreCase = false)) {
+            val pliUrl = url.replaceFirst("/plp/", "/pli/")
+            try {
+                httpClient.newCall(buildReq(pliUrl, rangeHeader = false)).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val manifest = resp.body?.string() ?: ""
+                        if (manifest.contains("#EXTM3U")) {
+                            AppLogger.stream("🚀 Upgraded VidSrc /plp/ -> /pli/ clean MPEG-TS playlist!")
+                            return pliUrl
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                AppLogger.web("/pli/ upgrade check failed, keeping /plp/: ${e.message}")
+            }
         }
 
         return try {
-            val candidate = embedSources.getOrNull(currentAttemptIndex) ?: embedSources.first()
-            val requestBuilder = Request.Builder().url(url)
-            headers.forEach { (key, value) -> requestBuilder.addHeader(key, value) }
-
-            if (!headers.containsKey("User-Agent") && !headers.containsKey("user-agent")) {
-                requestBuilder.addHeader("User-Agent", DESKTOP_USER_AGENT)
-            }
-            if (!headers.containsKey("Referer") && !headers.containsKey("referer")) {
-                if (url.contains("mooncase", ignoreCase = true) || url.contains("hakuna", ignoreCase = true)) {
-                    requestBuilder.addHeader("Referer", "https://bcdn.hakunaymatata.com/")
-                } else {
-                    requestBuilder.addHeader("Referer", candidate.embedUrl)
+            if (!isHlsUrl(url) && !url.contains(".mpd", ignoreCase = true)) {
+                httpClient.newCall(buildReq(url, rangeHeader = true)).execute().use { response ->
+                    val code = response.code
+                    val ct = response.header("Content-Type")?.lowercase() ?: ""
+                    if (ct.contains("text/html") || ct.contains("application/json")) {
+                        AppLogger.stream("🚫 Rejected non-video response ($ct) for: $url")
+                        return null
+                    }
+                    if (code in 200..299) {
+                        AppLogger.stream("🎯 Direct stream reachable ($code, $ct): $url")
+                        return url
+                    } else if (code == 403 || code == 404 || code == 410) {
+                        AppLogger.stream("⚠️ Direct stream rejected with HTTP $code: $url")
+                        return null
+                    }
+                    return url
                 }
             }
 
-            // For direct MP4 or other container files, test with byte-range request
-            if (!url.contains(".m3u8", ignoreCase = true)) {
-                requestBuilder.addHeader("Range", "bytes=0-1024")
-                val response = httpClient.newCall(requestBuilder.build()).execute()
-                val code = response.code
-                response.close()
-                if (code in 200..299) {
-                    AppLogger.stream("🎯 Direct stream reachable ($code): $url")
-                    return true
-                } else if (code == 403 || code == 404 || code == 410) {
-                    AppLogger.stream("⚠️ Direct stream rejected with HTTP $code: $url")
-                    return false
+            httpClient.newCall(buildReq(url, rangeHeader = false)).execute().use { response ->
+                if (!response.isSuccessful) {
+                    AppLogger.stream("⚠️ OkHttp received status ${response.code} for $url, defaulting to TRUE")
+                    return url
                 }
-                return true
+
+                val manifest = response.body?.string() ?: return url
+
+                if (url.contains(".mpd", ignoreCase = true) || manifest.contains("<MPD")) {
+                    AppLogger.stream("🎯 DASH MPD manifest verified: $url")
+                    return url
+                }
+
+                if (!manifest.contains("#EXTM3U")) {
+                    AppLogger.stream("🚫 Ignored non-M3U8 payload for: $url")
+                    return null
+                }
+
+                if (manifest.contains("#EXT-X-STREAM-INF") || manifest.contains("#EXT-X-MEDIA")) {
+                    AppLogger.stream("🎯 Master playlist verified: $url")
+                    return url
+                }
+
+                val segmentCount = manifest.split("#EXTINF").size - 1
+                AppLogger.stream("📊 Manifest segment count for $url: $segmentCount")
+                if (segmentCount >= 12 || segmentCount == 0) url else null
             }
-
-            val response = httpClient.newCall(requestBuilder.build()).execute()
-
-            // 3. Fallback: If OkHttp is blocked by Cloudflare (non-200), default to TRUE so the stream isn't lost
-            if (!response.isSuccessful) {
-                AppLogger.stream("⚠️ OkHttp received status ${response.code} for $url, defaulting to TRUE")
-                return true
-            }
-
-            val manifest = response.body?.string() ?: return true
-
-            // 4. Master playlists (contains variant qualities) -> Always real
-            if (manifest.contains("#EXT-X-STREAM-INF") || manifest.contains("#EXT-X-MEDIA")) {
-                AppLogger.stream("🎯 Master playlist verified: $url")
-                return true
-            }
-
-            // 5. Single playlists: Filter out short pre-roll ads (< 15 segments)
-            val segmentCount = manifest.split("#EXTINF").size - 1
-            AppLogger.stream("📊 Manifest segment count for $url: $segmentCount")
-            segmentCount >= 15 || segmentCount == 0
         } catch (e: Exception) {
-            // Fallback to TRUE on network/parse errors to prevent dropping the real movie
             AppLogger.stream("⚠️ Manifest check error ($url): ${e.message}, defaulting to TRUE")
-            true
+            url
         }
     }
 
     private fun handlePotentialStream(mediaUrl: String, headers: Map<String, String>) {
         if (isExtracted.get()) return
+        val normalizedKey = mediaUrl.substringBefore("?")
+        if (!attemptedCandidateUrls.add(normalizedKey)) return
+        val gen = extractionGeneration.get()
 
-        // 1. Fetch all cookies on the MAIN thread before switching to IO
         mainHandler.post {
-            if (isExtracted.get()) return@post
+            if (gen != extractionGeneration.get() || isExtracted.get()) return@post
 
-            val candidate = embedSources.getOrNull(currentAttemptIndex) ?: embedSources.first()
-            val currentWebUrl = webView?.url ?: ""
+            val candidate = embedSources.getOrNull(currentAttemptIndex) ?: embedSources.firstOrNull()
+            val currentWebUrl = webView?.url ?: candidate?.embedUrl ?: ""
 
-            // Gather all active session cookies across current page, candidate host, and media host
             val activeCookie = try {
-                val cm = android.webkit.CookieManager.getInstance()
+                val cm = CookieManager.getInstance()
                 val c1 = cm.getCookie(currentWebUrl)
-                val c2 = cm.getCookie(candidate.embedUrl)
+                val c2 = candidate?.embedUrl?.let { cm.getCookie(it) }
                 val c3 = cm.getCookie(mediaUrl)
                 listOfNotNull(c1, c2, c3)
                     .flatMap { it.split(";") }
@@ -760,26 +940,27 @@ class WebViewStreamExtractor(
                     .filter { it.isNotEmpty() }
                     .distinct()
                     .joinToString("; ")
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 ""
             }
 
             val updatedHeaders = headers.toMutableMap()
-            if (activeCookie.isNotEmpty() && !updatedHeaders.containsKey("Cookie")) {
+            if (activeCookie.isNotEmpty() && !updatedHeaders.keys.any { it.equals("Cookie", ignoreCase = true) }) {
                 updatedHeaders["Cookie"] = activeCookie
                 AppLogger.stream("🍪 Attached active WebView session cookie (${activeCookie.length} chars)")
             }
 
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    if (isRealStream(mediaUrl, updatedHeaders)) {
-                        if (!isExtracted.getAndSet(true)) {
+                    val resolvedUrl = resolveRealStreamUrl(mediaUrl, updatedHeaders)
+                    if (resolvedUrl != null) {
+                        if (gen == extractionGeneration.get() && !isExtracted.getAndSet(true)) {
                             withContext(Dispatchers.Main) {
-                                finalizeAndExtractStream(mediaUrl, updatedHeaders)
+                                finalizeAndExtractStream(resolvedUrl, updatedHeaders)
                             }
                         }
                     } else {
-                        AppLogger.stream("🚫 Ignored short ad stream: $mediaUrl")
+                        AppLogger.stream("🚫 Ignored invalid or short ad stream: $mediaUrl")
                     }
                 } catch (e: Exception) {
                     AppLogger.error("OkHttp validation failed for $mediaUrl: ${e.message}")
@@ -795,14 +976,13 @@ class WebViewStreamExtractor(
         val candidate = embedSources.getOrNull(currentAttemptIndex) ?: embedSources.first()
         val format = when {
             mediaUrl.contains(".mpd", ignoreCase = true) || mediaUrl.contains("manifest.mpd", ignoreCase = true) -> "DASH"
-            mediaUrl.contains(".m3u8", ignoreCase = true) || mediaUrl.contains("/hls/", ignoreCase = true) -> "HLS"
+            isHlsUrl(mediaUrl) -> "HLS"
             else -> "MP4"
         }
 
-        // Build exact matching HTTP headers for ExoPlayer
         val requestHeaders = headers.toMutableMap()
 
-        if (!requestHeaders.containsKey("User-Agent") && !requestHeaders.containsKey("user-agent")) {
+        if (!requestHeaders.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
             requestHeaders["User-Agent"] = DESKTOP_USER_AGENT
         }
 
@@ -812,7 +992,6 @@ class WebViewStreamExtractor(
             val uri = android.net.Uri.parse(mediaUrl)
             val hParam = uri.getQueryParameter("headers") ?: uri.getQueryParameter("referer")
             if (hParam != null) {
-                // Strip the headers query parameter from the stream URL
                 cleanUrl = mediaUrl
                     .replace(Regex("[&?]headers=[^&]*"), "")
                     .replace(Regex("[&?]referer=[^&]*"), "")
@@ -847,7 +1026,9 @@ class WebViewStreamExtractor(
                 }
 
                 if (explicitReferer == null) {
-                    if (decodedHParam.contains("hakunaymatata.com", ignoreCase = true) || decodedHParam.contains("hakunamatata.com", ignoreCase = true)) {
+                    if (decodedHParam.contains("hakunaymatata.com", ignoreCase = true) ||
+                        decodedHParam.contains("hakunamatata.com", ignoreCase = true)
+                    ) {
                         explicitReferer = "https://bcdn.hakunaymatata.com/"
                         requestHeaders["Origin"] = "https://bcdn.hakunaymatata.com"
                     } else if (decodedHParam.startsWith("http", ignoreCase = true)) {
@@ -859,28 +1040,26 @@ class WebViewStreamExtractor(
             }
         } catch (_: Exception) {}
 
-        // Fallback for CDN domains that require HakunaMatata referers
         if (explicitReferer == null && (cleanUrl.contains("mooncase", ignoreCase = true) || cleanUrl.contains("hakuna", ignoreCase = true))) {
             explicitReferer = "https://bcdn.hakunaymatata.com/"
             requestHeaders["Origin"] = "https://bcdn.hakunaymatata.com"
         }
 
-        val currentWebUrl = webView?.url?.takeIf { it.isNotBlank() }
+        val currentWebUrl = webView?.url?.takeIf { it.isNotBlank() && !it.startsWith("data:") && !it.startsWith("about:") }
         val finalReferer = explicitReferer ?: currentWebUrl ?: candidate.embedUrl
         val originHost = android.net.Uri.parse(finalReferer).let { "${it.scheme ?: "https"}://${it.host ?: ""}" }
 
-        if (!requestHeaders.containsKey("Referer") && !requestHeaders.containsKey("referer")) {
+        if (!requestHeaders.keys.any { it.equals("Referer", ignoreCase = true) }) {
             requestHeaders["Referer"] = finalReferer
         }
-        if (!requestHeaders.containsKey("Origin") && !requestHeaders.containsKey("origin")) {
+        if (!requestHeaders.keys.any { it.equals("Origin", ignoreCase = true) }) {
             requestHeaders["Origin"] = originHost
         }
 
-        // 800ms buffer to allow JSON payloads, DOM tracks, and network subtitles to register
         mainHandler.postDelayed({
             val streamLink = StreamLink(
                 serverId = candidate.serverId,
-                serverName = "⚡ Native Stream (${candidate.serverName})",
+                serverName = candidate.serverName,
                 url = cleanUrl,
                 format = format,
                 headers = requestHeaders,
@@ -891,58 +1070,60 @@ class WebViewStreamExtractor(
 
             resetWebViewToIdle()
             onStreamExtracted(streamLink)
-        }, 800)
+        }, 650)
     }
 
     private fun isMediaStream(url: String): Boolean {
         val lower = url.lowercase()
 
-        // Exclude static assets
         if (lower.endsWith(".js") || lower.endsWith(".css") || lower.endsWith(".png") ||
             lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".svg") ||
-            lower.endsWith(".ico") || lower.endsWith(".woff") || lower.endsWith(".ttf") ||
-            lower.endsWith(".vtt") || lower.endsWith(".srt")
+            lower.endsWith(".ico") || lower.endsWith(".woff") || lower.endsWith(".woff2") ||
+            lower.endsWith(".ttf") || lower.endsWith(".wasm") ||
+            lower.endsWith(".vtt") || lower.endsWith(".srt") ||
+            lower.contains("/staticp/") || lower.contains("/content/") ||
+            lower.contains("/thumbnails.")
         ) {
             return false
         }
 
-        // Exclude ad video streams
         if (isAdOrMiner(url)) {
             return false
         }
 
         return lower.contains(".m3u8") ||
-                lower.contains(".mpd") ||
-                lower.contains(".mp4") ||
-                lower.contains("/hls/") ||
-                lower.contains("master.m3u8") ||
-                lower.contains("index.m3u8") ||
-                lower.contains("playlist.m3u8") ||
-                lower.contains("manifest.mpd") ||
-                lower.contains("chunklist") ||
-                lower.contains("tracks-v") ||
-                (lower.contains("stream") && (lower.contains(".m3u8") || lower.contains(".mpd")))
+            lower.contains(".mpd") ||
+            lower.contains(".mp4") ||
+            lower.contains("/hls/") ||
+            lower.contains("master.m3u8") ||
+            lower.contains("index.m3u8") ||
+            lower.contains("playlist.m3u8") ||
+            lower.contains("manifest.mpd") ||
+            lower.contains("chunklist") ||
+            lower.contains("tracks-v") ||
+            VIDSRC_PL_REGEX.containsMatchIn(url)
     }
 
     private fun isSubtitleTrack(lower: String): Boolean {
+        if (lower.contains("thumbnails.vtt")) return false
         return lower.endsWith(".vtt") || lower.endsWith(".srt") ||
-                lower.contains("/subtitles/") || lower.contains("/captions/") ||
-                (lower.contains("sub") && (lower.endsWith(".vtt") || lower.endsWith(".srt")))
+            lower.contains("/subtitles/") || lower.contains("/captions/") ||
+            (lower.contains("sub") && (lower.endsWith(".vtt") || lower.endsWith(".srt")))
     }
 
     private fun isAllowedStreamingDomain(host: String): Boolean {
         val lower = host.lowercase()
-        return lower.contains("videasy") || lower.contains("vidlink") ||
-                lower.contains("vidsrc") || lower.contains("2embed") ||
-                lower.contains("multiembed") || lower.contains("streamingnow") ||
-                lower.contains("vsembed") || lower.contains("orchestranova") ||
-                lower.contains("autoembed") || lower.contains("jongleurjamboree") ||
-                lower.contains("nextgencloudfabric") || lower.contains("sharecloud") ||
-                lower.contains("hakunaymatata") || lower.contains("bunnycdn") || lower.contains("cloudfront") ||
-                lower.contains("fastly") || lower.contains("mcloud") ||
-                lower.contains("streamtape") || lower.contains("dood") ||
-                lower.contains("upstream") || lower.contains("videomega") ||
-                lower.contains("akamai") || lower.contains("cloudflare")
+        return lower.contains("vidsrc") || lower.contains("vsembed") ||
+            lower.contains("vidprime") || lower.contains("vidlink") ||
+            lower.contains("vidfast") || lower.contains("2embed") ||
+            lower.contains("2vcdn") || lower.contains("vidcore") ||
+            lower.contains("vidnest") || lower.contains("cinemaos") ||
+            lower.contains("viduki") || lower.contains("videasy") ||
+            lower.contains("multiembed") || lower.contains("streamingnow") ||
+            lower.contains("autoembed") || lower.contains("orchestranova") ||
+            lower.contains("bunnycdn") || lower.contains("cloudfront") ||
+            lower.contains("fastly") || lower.contains("akamai") ||
+            lower.contains("cloudflare")
     }
 
     private fun isAdOrMiner(url: String): Boolean {
@@ -950,20 +1131,22 @@ class WebViewStreamExtractor(
         val host = uri?.host?.lowercase() ?: ""
         val path = uri?.path?.lowercase() ?: url.lowercase()
 
-        // 1. Exact / Suffix Domain Blocklist (Ad Networks, Trackers, Popunders)
         val adDomains = listOf(
             "doubleclick.net", "googleads", "googlesyndication.com", "googletagservices.com",
             "adservice.google.com", "popads.net", "popcash.net", "adsterra.com", "exoclick.com",
-            "adcash.com", "propellerads.com", "onclickads.net", "monetag.com", "hilltopads.com",
-            "richpush.co", "a-ads.com", "coinhive.com", "crypto-loot.com", "innovid.com",
-            "spotxchange.com", "springserve.com", "freewheel.tv", "aniview.com", "outbrain.com",
-            "taboola.com", "mgid.com", "revcontent.com", "adnxs.com", "rubiconproject.com",
-            "pubmatic.com", "openx.net", "criteo.com", "bidswitch.net", "casalemedia.com",
-            "histats.com", "statcounter.com", "hotjar.com", "crazyegg.com", "clarity.ms",
-            "google-analytics.com", "segment.io", "mixpanel.com", "whos.amung.us", "tagivi.com",
+            "adcash.com", "acscdn.com", "propellerads.com", "onclickads.net", "monetag.com",
+            "hilltopads.com", "richpush.co", "a-ads.com", "coinhive.com", "crypto-loot.com",
+            "innovid.com", "spotxchange.com", "springserve.com", "freewheel.tv", "aniview.com",
+            "outbrain.com", "taboola.com", "mgid.com", "revcontent.com", "adnxs.com",
+            "rubiconproject.com", "pubmatic.com", "openx.net", "criteo.com", "bidswitch.net",
+            "casalemedia.com", "histats.com", "statcounter.com", "hotjar.com", "crazyegg.com",
+            "clarity.ms", "google-analytics.com", "googletagmanager.com", "segment.io",
+            "mixpanel.com", "whos.amung.us", "tagivi.com", "mc.yandex.ru", "yandex.",
+            "cloudflareinsights.com", "iungv.com", "llvpn.com", "adplox.com", "espclnk.com",
             "bet365.com", "1xbet.com", "melbet.com", "mostbet.com", "parimatch.com", "betway.com",
             "trafficjunky.com", "juicyads.com", "trafficfactory.biz", "adbuffs.com",
-            "explorads.com", "pushhub.net", "adspredictiv.com", "inadsexchange.com"
+            "explorads.com", "pushhub.net", "adspredictiv.com", "inadsexchange.com",
+            "2embed.skin"
         )
 
         for (domain in adDomains) {
@@ -972,11 +1155,11 @@ class WebViewStreamExtractor(
             }
         }
 
-        // 2. Strict Path & Signature Boundaries (Preserves movie titles like Casino Royale or Devastating)
         if (path.contains("/pagead/") || path.contains("/vast/") || path.contains("/vpaid/") ||
             path.contains("/preroll/") || path.contains("/midroll/") || path.contains("/popunder/") ||
             path.contains("/ads/") || path.contains("/adsystem/") || path.contains("/adserver/") ||
-            path.contains("disable-devtool") || path.contains("devtools-detector")
+            path.contains("disable-devtool") || path.contains("devtools-detector") ||
+            path.contains("wv_beacon") || path.contains("at_beacon") || path.contains("ad_beacon")
         ) {
             return true
         }
@@ -984,9 +1167,18 @@ class WebViewStreamExtractor(
         return false
     }
 
+    private fun jsStubResponse(jsCode: String): WebResourceResponse {
+        val response = WebResourceResponse("application/javascript", "UTF-8", ByteArrayInputStream(jsCode.toByteArray(Charsets.UTF_8)))
+        response.setStatusCodeAndReasonPhrase(200, "OK")
+        response.responseHeaders = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "no-cache"
+        )
+        return response
+    }
+
     private fun emptyResponse(): WebResourceResponse {
         val response = WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
-        // Required for older Android TV Chromium versions to prevent native SIGSEGV
         response.setStatusCodeAndReasonPhrase(200, "OK")
         response.responseHeaders = mapOf(
             "Access-Control-Allow-Origin" to "*",
@@ -1000,7 +1192,6 @@ class WebViewStreamExtractor(
         val js = """
             (function() {
                 try {
-                    // 0. Neutralize Popups, Window Hijacks, Modal Dialogs & Anti-DevTool Tamper Scripts
                     try {
                         window.open = function() { return null; };
                         window.alert = function() {};
@@ -1010,7 +1201,7 @@ class WebViewStreamExtractor(
                         window.disableDevtool = window.DisableDevtool;
                         var origReplace = window.location.replace;
                         window.location.replace = function(u) {
-                            if (typeof u === 'string' && (u.indexOf('about:blank') !== -1 || u.indexOf('about:') !== -1)) {
+                            if (typeof u === 'string' && (u.indexOf('about:blank') !== -1 || u.indexOf('about:') !== -1 || u.indexOf('2embed.skin') !== -1)) {
                                 return;
                             }
                             return origReplace.apply(this, arguments);
@@ -1022,7 +1213,21 @@ class WebViewStreamExtractor(
                         }, true);
                     } catch(e) {}
 
-                    // Helper to recursively extract subtitles from JSON/JS objects
+                    function checkUrlForStream(u) {
+                        if (!u || typeof u !== 'string') return;
+                        var l = u.toLowerCase();
+                        if (l.indexOf('.m3u8') !== -1 || l.indexOf('.mpd') !== -1 || l.indexOf('.mp4') !== -1 ||
+                            l.indexOf('/hls/') !== -1 || l.indexOf('master') !== -1 || l.indexOf('manifest') !== -1 ||
+                            /\/pl[aip]?\/[a-z0-9_-]{30,180}/i.test(u)) {
+                            if (window.AndroidSniffer) { window.AndroidSniffer.onMediaDetected(u); }
+                        }
+                        if ((l.indexOf('.vtt') !== -1 || l.indexOf('.srt') !== -1 || l.indexOf('/subtitles/') !== -1) && l.indexOf('thumbnails') === -1) {
+                            if (window.AndroidSniffer && window.AndroidSniffer.onSubtitleDetected) {
+                                window.AndroidSniffer.onSubtitleDetected(u, 'en', 'English');
+                            }
+                        }
+                    }
+
                     function extractSubtitlesFromObj(obj, depth) {
                         try {
                             if (!obj || (depth || 0) > 4) return;
@@ -1036,8 +1241,8 @@ class WebViewStreamExtractor(
                                 var label = obj.label || obj.name || obj.language || obj.lang || 'English';
                                 var lang = obj.language || obj.lang || obj.srclang || 'en';
                                 var kind = (obj.kind || obj.type || '').toLowerCase();
-                                if (url && typeof url === 'string' && (url.indexOf('.vtt') !== -1 || url.indexOf('.srt') !== -1 || kind.indexOf('sub') !== -1 || kind.indexOf('cap') !== -1 || obj.label)) {
-                                    if (window.AndroidSniffer && window.AndroidSniffer.onSubtitleDetected) {
+                                if (url && typeof url === 'string' && (url.indexOf('.vtt') !== -1 || url.indexOf('.srt') !== -1 || kind.indexOf('sub') !== -1 || kind.indexOf('cap') !== -1)) {
+                                    if (url.indexOf('thumbnails') === -1 && window.AndroidSniffer && window.AndroidSniffer.onSubtitleDetected) {
                                         window.AndroidSniffer.onSubtitleDetected(url, lang, label);
                                     }
                                 }
@@ -1048,7 +1253,6 @@ class WebViewStreamExtractor(
                         } catch(e) {}
                     }
 
-                    // 1. Hook JSON.parse for player subtitle configurations
                     var origJSONParse = JSON.parse;
                     JSON.parse = function() {
                         var res = origJSONParse.apply(this, arguments);
@@ -1056,83 +1260,75 @@ class WebViewStreamExtractor(
                         return res;
                     };
 
-                    // 2. Hook XMLHttpRequest
                     var origOpen = XMLHttpRequest.prototype.open;
+                    var origSend = XMLHttpRequest.prototype.send;
                     XMLHttpRequest.prototype.open = function(method, url) {
-                        if (url && typeof url === 'string') {
-                            var l = url.toLowerCase();
-                            if (l.indexOf('.m3u8') !== -1 || l.indexOf('.mpd') !== -1 || l.indexOf('.mp4') !== -1 || l.indexOf('/hls/') !== -1 || l.indexOf('master') !== -1 || l.indexOf('manifest') !== -1) {
-                                if (window.AndroidSniffer) { window.AndroidSniffer.onMediaDetected(url); }
-                            }
-                            if (l.indexOf('.vtt') !== -1 || l.indexOf('.srt') !== -1 || l.indexOf('/subtitles/') !== -1) {
-                                if (window.AndroidSniffer && window.AndroidSniffer.onSubtitleDetected) {
-                                    window.AndroidSniffer.onSubtitleDetected(url, 'en', 'English');
-                                }
-                            }
-                        }
+                        this._snifferUrl = url;
+                        if (typeof url === 'string') checkUrlForStream(url);
                         return origOpen.apply(this, arguments);
                     };
+                    XMLHttpRequest.prototype.send = function() {
+                        var self = this;
+                        try {
+                            self.addEventListener('load', function() {
+                                try {
+                                    if (self.responseType === '' || self.responseType === 'text') {
+                                        var txt = self.responseText || '';
+                                        if (txt.indexOf('#EXTM3U') === 0 && self._snifferUrl && window.AndroidSniffer) {
+                                            window.AndroidSniffer.onMediaDetected(self._snifferUrl);
+                                        }
+                                    }
+                                } catch(e) {}
+                            });
+                        } catch(e) {}
+                        return origSend.apply(this, arguments);
+                    };
 
-                    // 3. Hook Fetch API
                     if (window.fetch) {
                         var origFetch = window.fetch;
                         window.fetch = function() {
-                            var url = arguments[0];
-                            if (typeof url === 'string') {
-                                var l = url.toLowerCase();
-                                if (l.indexOf('.m3u8') !== -1 || l.indexOf('.mpd') !== -1 || l.indexOf('.mp4') !== -1 || l.indexOf('/hls/') !== -1 || l.indexOf('master') !== -1 || l.indexOf('manifest') !== -1) {
-                                    if (window.AndroidSniffer) { window.AndroidSniffer.onMediaDetected(url); }
-                                }
-                                if (l.indexOf('.vtt') !== -1 || l.indexOf('.srt') !== -1 || l.indexOf('/subtitles/') !== -1) {
-                                    if (window.AndroidSniffer && window.AndroidSniffer.onSubtitleDetected) {
-                                        window.AndroidSniffer.onSubtitleDetected(url, 'en', 'English');
+                            var url = (typeof arguments[0] === 'string') ? arguments[0] : (arguments[0] && arguments[0].url);
+                            if (url) checkUrlForStream(url);
+                            return origFetch.apply(this, arguments).then(function(resp) {
+                                try {
+                                    var ct = (resp.headers && resp.headers.get('content-type')) || '';
+                                    if (ct.indexOf('mpegurl') !== -1 || ct.indexOf('x-mpeg') !== -1) {
+                                        if (resp.url && window.AndroidSniffer) window.AndroidSniffer.onMediaDetected(resp.url);
+                                    } else if (resp.url && !ct.match(/javascript|css|image|wasm|font|html/i)) {
+                                        resp.clone().text().then(function(t) {
+                                            if (t && t.trimStart().indexOf('#EXTM3U') === 0 && window.AndroidSniffer) {
+                                                window.AndroidSniffer.onMediaDetected(resp.url);
+                                            }
+                                        }).catch(function(){});
                                     }
-                                }
-                            }
-                            return origFetch.apply(this, arguments);
+                                } catch(e) {}
+                                return resp;
+                            });
                         };
                     }
 
-                    // 4. Hook HTMLMediaElement src
                     var originalSrc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
                     if (originalSrc && originalSrc.set) {
                         Object.defineProperty(HTMLMediaElement.prototype, 'src', {
                             set: function(val) {
-                                if (val && typeof val === 'string') {
-                                    var l = val.toLowerCase();
-                                    if (l.indexOf('.m3u8') !== -1 || l.indexOf('.mpd') !== -1 || l.indexOf('.mp4') !== -1 || l.indexOf('/hls/') !== -1 || l.indexOf('master') !== -1 || l.indexOf('manifest') !== -1) {
-                                        if (window.AndroidSniffer) { window.AndroidSniffer.onMediaDetected(val); }
-                                    }
-                                }
+                                if (typeof val === 'string') checkUrlForStream(val);
                                 return originalSrc.set.apply(this, arguments);
                             }
                         });
                     }
 
-                    // 4b. Hook window.postMessage & message events (VidSrc / streamge.org)
                     var handleMsgPayload = function(data) {
                         if (!data) return;
                         if (typeof data === 'string') {
                             try {
-                                if (data.indexOf('{') !== -1) {
-                                    var parsed = JSON.parse(data);
-                                    data = parsed;
-                                }
+                                if (data.indexOf('{') !== -1) data = JSON.parse(data);
                             } catch(e) {}
                         }
                         if (typeof data === 'object') {
                             var u = data.url || data.file || data.src || data.link || data.stream || data.source;
-                            if (u && typeof u === 'string') {
-                                var l = u.toLowerCase();
-                                if (l.indexOf('.m3u8') !== -1 || l.indexOf('.mpd') !== -1 || l.indexOf('.mp4') !== -1 || l.indexOf('/hls/') !== -1) {
-                                    if (window.AndroidSniffer) { window.AndroidSniffer.onMediaDetected(u); }
-                                }
-                            }
+                            if (typeof u === 'string') checkUrlForStream(u);
                         } else if (typeof data === 'string' && data.startsWith('http')) {
-                            var l = data.toLowerCase();
-                            if (l.indexOf('.m3u8') !== -1 || l.indexOf('.mpd') !== -1 || l.indexOf('.mp4') !== -1 || l.indexOf('/hls/') !== -1) {
-                                if (window.AndroidSniffer) { window.AndroidSniffer.onMediaDetected(data); }
-                            }
+                            checkUrlForStream(data);
                         }
                     };
 
@@ -1141,12 +1337,11 @@ class WebViewStreamExtractor(
                     });
 
                     var origPostMessage = window.postMessage;
-                    window.postMessage = function(msg, targetOrigin, transfer) {
+                    window.postMessage = function(msg) {
                         try { handleMsgPayload(msg); } catch(e) {}
                         return origPostMessage.apply(this, arguments);
                     };
 
-                    // 5. Track Element Scanner
                     var scanTracks = function() {
                         try {
                             var tracks = document.querySelectorAll('track');
@@ -1162,17 +1357,14 @@ class WebViewStreamExtractor(
                     var trackInterval = setInterval(scanTracks, 1500);
                     setTimeout(function() { clearInterval(trackInterval); }, 15000);
 
-                    // 6. Synthetic User-Interaction, Ad Fast-Forward & Autoplay Dispatcher
                     var triggerPlayAndSkipAds = function() {
                         try {
-                            // Neutralize target="_blank" so links cannot escape the app to an external browser
                             var blankLinks = document.querySelectorAll('a[target="_blank"]');
                             for (var j = 0; j < blankLinks.length; j++) {
                                 blankLinks[j].removeAttribute('target');
                                 blankLinks[j].setAttribute('target', '_self');
                             }
 
-                            // Fast-forward video ads (< 120s) to 16x speed and mute them
                             var vids = document.getElementsByTagName('video');
                             for (var i = 0; i < vids.length; i++) {
                                 var v = vids[i];
@@ -1180,19 +1372,15 @@ class WebViewStreamExtractor(
                                 if (v.duration && v.duration > 0 && v.duration < 120) {
                                     v.playbackRate = 16.0;
                                 }
-                                if (v.src && (v.src.indexOf('.m3u8') !== -1 || v.src.indexOf('.mpd') !== -1 || v.src.indexOf('.mp4') !== -1)) {
-                                    if (window.AndroidSniffer) { window.AndroidSniffer.onMediaDetected(v.src); }
-                                }
+                                if (v.src) checkUrlForStream(v.src);
                                 v.play().catch(function(){});
                             }
 
-                            // Auto-click skip-ad buttons
                             var skipBtns = document.querySelectorAll('.skip-ad, .jw-skip, .vjs-skip-ad, .video-ad-skip, [class*="skip" i], [aria-label*="skip" i]');
                             skipBtns.forEach(function(b) { try { b.click(); } catch(e) {} });
 
-                            // Dispatch synthetic click & pointerdown ONLY to genuine video play elements
                             var playElements = document.querySelectorAll(
-                                '.play-btn, .jw-display-icon-container, .vjs-big-play-button, ' +
+                                '#bigPlay, .jw-bigplay, .play-btn, .jw-display-icon-container, .vjs-big-play-button, ' +
                                 '[aria-label*="Play" i], [title*="Play" i], ' +
                                 'button.play, button[class*="play" i], .play-icon, .player-poster'
                             );
@@ -1205,9 +1393,8 @@ class WebViewStreamExtractor(
                         } catch(e) {}
                     };
                     triggerPlayAndSkipAds();
-                    var playInterval = setInterval(triggerPlayAndSkipAds, 250);
-                    setTimeout(function() { clearInterval(playInterval); }, 8000);
-
+                    var playInterval = setInterval(triggerPlayAndSkipAds, 500);
+                    setTimeout(function() { clearInterval(playInterval); }, 9000);
                 } catch(e) {}
             })();
         """.trimIndent()
@@ -1234,6 +1421,7 @@ class WebViewStreamExtractor(
     }
 
     fun release() {
+        extractionGeneration.incrementAndGet()
         timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         mainHandler.post {
             resetWebViewToIdle()
@@ -1251,7 +1439,6 @@ class WebViewStreamExtractor(
                 stopLoading()
                 loadUrl("about:blank")
                 clearHistory()
-                clearCache(true)
                 (parent as? android.view.ViewGroup)?.removeView(this)
                 pauseTimers()
             }

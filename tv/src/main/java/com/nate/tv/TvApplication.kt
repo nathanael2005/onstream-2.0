@@ -20,6 +20,12 @@ class TvApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
 
+        if (BuildConfig.DEBUG) {
+            try {
+                android.webkit.WebView.setWebContentsDebuggingEnabled(true)
+            } catch (_: Exception) {}
+        }
+
         val prefs = getSharedPreferences("crash_reports", android.content.Context.MODE_PRIVATE)
         val lastCrash = prefs.getString("last_crash", null)
         if (lastCrash != null) {
@@ -46,7 +52,7 @@ class TvApplication : Application(), ImageLoaderFactory {
             .memoryCachePolicy(CachePolicy.ENABLED)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.15) // Keep RAM usage under 15%
+                    .maxSizePercent(0.12) // Keep RAM usage under 12% on 1GB TVs
                     .build()
             }
             .diskCachePolicy(CachePolicy.ENABLED)

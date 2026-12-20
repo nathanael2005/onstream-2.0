@@ -3,7 +3,6 @@ package com.nate.tv.presentation.search
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,10 +39,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
-import com.nate.core.common.theme.ThemeTokens
 import com.nate.core.domain.model.MediaItem
 import com.nate.tv.ui.components.MovieCard
 import com.nate.tv.ui.components.TvCircularProgressIndicator
+import com.nate.tv.ui.theme.LocalAccentPalette
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -51,10 +50,12 @@ fun SearchScreen(
     viewModel: SearchViewModel,
     onMediaClick: (MediaItem) -> Unit,
     drawerFocusRequester: FocusRequester,
+    contentFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier
 ) {
     val query by viewModel.query.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
+    val palette = LocalAccentPalette.current
 
     val keyboardRows = listOf(
         listOf("A", "B", "C", "D", "E", "F"),
@@ -69,13 +70,8 @@ fun SearchScreen(
     Row(
         modifier = modifier
             .fillMaxSize()
-            .background(ThemeTokens.BackgroundBlack)
-            .padding(
-                start = ThemeTokens.TvSafeMarginHorizontal,
-                end = ThemeTokens.TvSafeMarginHorizontal,
-                top = ThemeTokens.TvSafeMarginVertical,
-                bottom = ThemeTokens.TvSafeMarginVertical
-            ),
+            .background(palette.appBackground)
+            .padding(horizontal = 36.dp, vertical = 28.dp),
         horizontalArrangement = Arrangement.spacedBy(32.dp)
     ) {
         // Left Column: Search Bar & TV Keyboard
@@ -89,15 +85,15 @@ fun SearchScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(ThemeTokens.SurfaceDarkBlue)
-                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.railSurface)
+                    .border(1.5.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 Text(
-                    text = if (query.isEmpty()) "🔍 Type movie or series name..." else query,
-                    color = if (query.isEmpty()) ThemeTokens.TextGrey else ThemeTokens.TextWhite,
+                    text = if (query.isEmpty()) "Type movie or series name..." else query,
+                    color = if (query.isEmpty()) Color(0xFF9CA3AF) else Color.White,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -120,9 +116,11 @@ fun SearchScreen(
                             val keyWidth = if (isActionKey) Modifier.weight(1f) else Modifier.size(42.dp)
 
                             val keyModifier = if (keyIndex == 0) {
-                                keyWidth.focusProperties {
-                                    left = drawerFocusRequester
-                                }
+                                keyWidth
+                                    .then(if (rowIndex == 0 && contentFocusRequester != null) Modifier.focusRequester(contentFocusRequester) else Modifier)
+                                    .focusProperties {
+                                        left = drawerFocusRequester
+                                    }
                             } else {
                                 keyWidth
                             }
@@ -132,9 +130,15 @@ fun SearchScreen(
                                     .height(40.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(
-                                        if (isKeyFocused) ThemeTokens.FocusGold
-                                        else ThemeTokens.SurfaceDarkBlue
+                                        if (isKeyFocused) palette.accent
+                                        else palette.railSurface
                                     )
+                                    .border(
+                                        width = if (isKeyFocused) 1.5.dp else 1.dp,
+                                        color = if (isKeyFocused) Color.White else Color.White.copy(alpha = 0.08f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .onFocusChanged { isKeyFocused = it.isFocused || it.hasFocus }
                                     .clickable {
                                         when (keyText) {
                                             "SPACE" -> viewModel.appendCharacter(" ")
@@ -142,19 +146,17 @@ fun SearchScreen(
                                             "CLEAR" -> viewModel.clearQuery()
                                             else -> viewModel.appendCharacter(keyText.lowercase())
                                         }
-                                    }
-                                    .focusable()
-                                    .onFocusChanged { isKeyFocused = it.isFocused },
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = when (keyText) {
-                                        "SPACE" -> "␣ Space"
-                                        "BACKSPACE" -> "⌫ Del"
-                                        "CLEAR" -> "✕ Clear"
+                                        "SPACE" -> "Space"
+                                        "BACKSPACE" -> "Del"
+                                        "CLEAR" -> "Clear"
                                         else -> keyText
                                     },
-                                    color = if (isKeyFocused) Color.Black else ThemeTokens.TextWhite,
+                                    color = if (isKeyFocused) palette.onAccent else Color.White,
                                     fontSize = if (isActionKey) 11.sp else 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -173,15 +175,52 @@ fun SearchScreen(
         ) {
             when (val state = uiState) {
                 is SearchUiState.Idle -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
                         Text(
-                            text = "Search across thousands of movies and TV series",
-                            color = ThemeTokens.TextGrey,
-                            fontSize = 16.sp
+                            text = "Search movies & TV series",
+                            color = Color.White,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold
                         )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Use the keyboard on the left or pick a quick topic below",
+                            color = Color(0xFF9CA3AF),
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(20.dp))
+                        val quickTopics = listOf("Action", "Marvel", "Sci-Fi", "Comedy", "Thriller", "Anime")
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            quickTopics.forEach { topic ->
+                                var chipFocused by remember { mutableStateOf(false) }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (chipFocused) palette.accent else palette.railSurface)
+                                        .border(
+                                            width = if (chipFocused) 2.dp else 1.dp,
+                                            color = if (chipFocused) Color.White else Color.White.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .onFocusChanged { chipFocused = it.isFocused || it.hasFocus }
+                                        .clickable { viewModel.onQueryChange(topic) }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = topic,
+                                        color = if (chipFocused) palette.onAccent else Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 is SearchUiState.Loading -> {
@@ -189,7 +228,7 @@ fun SearchScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
-                        TvCircularProgressIndicator(color = ThemeTokens.FocusGold)
+                        TvCircularProgressIndicator(color = palette.accent)
                     }
                 }
                 is SearchUiState.Error -> {
@@ -199,7 +238,7 @@ fun SearchScreen(
                     ) {
                         Text(
                             text = state.message,
-                            color = Color.Red,
+                            color = Color(0xFFEF4444),
                             fontSize = 16.sp
                         )
                     }
@@ -212,16 +251,16 @@ fun SearchScreen(
                         ) {
                             Text(
                                 text = "No results found for \"${state.query}\"",
-                                color = ThemeTokens.TextGrey,
+                                color = Color(0xFF9CA3AF),
                                 fontSize = 16.sp
                             )
                         }
                     } else {
                         LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 140.dp),
-                            contentPadding = PaddingValues(bottom = 32.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            columns = GridCells.Adaptive(minSize = 142.dp),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(state.results, key = { it.tmdbId }) { item ->

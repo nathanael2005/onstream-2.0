@@ -47,6 +47,7 @@ class SearchViewModel @Inject constructor(
             _uiState.value = SearchUiState.Loading
             try {
                 val results = repository.searchMedia(newQuery, 1)
+                    .filter { it.mediaType == "movie" || it.mediaType == "tv" }
                 _uiState.value = SearchUiState.Success(newQuery, results)
             } catch (e: Exception) {
                 _uiState.value = SearchUiState.Error(e.localizedMessage ?: "Search failed")
