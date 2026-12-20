@@ -489,9 +489,9 @@ fun PlayerScreen(
                         if (showEpisodesDialog && isTvMedia && availableEpisodes.isNotEmpty()) {
                             EpisodesSheetDialog(
                                 episodes = availableEpisodes,
-                                currentEpisodeNumber = episode,
+                                currentEpisodeNumber = viewModel.episode ?: episode,
                                 onSelectEpisode = { selectedEp ->
-                                    viewModel.loadMedia(tmdbId, mediaType, season, selectedEp.episodeNumber, context)
+                                    viewModel.loadMedia(viewModel.tmdbId.ifBlank { tmdbId }, viewModel.mediaType.ifBlank { mediaType }, viewModel.season ?: season, selectedEp.episodeNumber, context)
                                     showEpisodesDialog = false
                                 },
                                 onDismiss = { showEpisodesDialog = false }
@@ -1496,9 +1496,9 @@ fun PlayerScreen(
                 if (showEpisodesDialog && isTvMedia && availableEpisodes.isNotEmpty()) {
                     EpisodesSheetDialog(
                         episodes = availableEpisodes,
-                        currentEpisodeNumber = episode,
+                        currentEpisodeNumber = viewModel.episode ?: episode,
                         onSelectEpisode = { selectedEp ->
-                            viewModel.loadMedia(tmdbId, mediaType, season, selectedEp.episodeNumber, context)
+                            viewModel.loadMedia(viewModel.tmdbId.ifBlank { tmdbId }, viewModel.mediaType.ifBlank { mediaType }, viewModel.season ?: season, selectedEp.episodeNumber, context)
                             showEpisodesDialog = false
                         },
                         onDismiss = { showEpisodesDialog = false }
@@ -1597,7 +1597,15 @@ fun PlayerScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 if (state.canRetry) {
                                     Button(
-                                        onClick = { viewModel.loadMedia(tmdbId, mediaType, season, episode, context) },
+                                        onClick = {
+                                            viewModel.loadMedia(
+                                                viewModel.tmdbId.ifBlank { tmdbId },
+                                                viewModel.mediaType.ifBlank { mediaType },
+                                                viewModel.season ?: season,
+                                                viewModel.episode ?: episode,
+                                                context
+                                            )
+                                        },
                                         colors = ButtonDefaults.colors(
                                             containerColor = ThemeTokens.FocusGold,
                                             contentColor = Color.Black
@@ -1759,7 +1767,15 @@ fun PlayerScreen(
                             Text("Server", fontSize = 11.sp, color = Color.White)
                         }
                         Button(
-                            onClick = { viewModel.loadMedia(tmdbId, mediaType, season, episode, context) },
+                            onClick = {
+                                viewModel.loadMedia(
+                                    viewModel.tmdbId.ifBlank { tmdbId },
+                                    viewModel.mediaType.ifBlank { mediaType },
+                                    viewModel.season ?: season,
+                                    viewModel.episode ?: episode,
+                                    context
+                                )
+                            },
                             colors = ButtonDefaults.colors(
                                 containerColor = Color(0xFF1E293B),
                                 focusedContainerColor = ThemeTokens.FocusGold

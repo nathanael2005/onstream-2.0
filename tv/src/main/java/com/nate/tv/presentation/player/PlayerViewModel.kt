@@ -202,8 +202,6 @@ class PlayerViewModel @Inject constructor(
                 }
 
                 // 2. Start WebView stream extraction IMMEDIATELY
-                streamExtractor?.release()
-                _extractorWebView.value = null
                 streamExtractor = createExtractor(context, isTv, defaultEmbedUrl, savedResumeMs)
                 streamExtractor?.startExtractionWithCandidates(candidates, initialServerIndex)
 

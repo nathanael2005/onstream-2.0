@@ -68,13 +68,15 @@ class WebViewStreamExtractor(
         const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-        private const val CANDIDATE_TIMEOUT_MS = 12_000L
+        private const val CANDIDATE_TIMEOUT_MS = 6_000L
 
         private val VIDSRC_PL_REGEX =
             Regex("/pl[aip]?/[A-Za-z0-9_-]{30,180}(?:/[0-9a-f]{32})?(?:[/?#]|$)", RegexOption.IGNORE_CASE)
 
         @SuppressLint("StaticFieldLeak")
         private var sharedWebView: WebView? = null
+        @Volatile
+        private var activeOwner: WebViewStreamExtractor? = null
 
         fun buildCandidates(
             tmdbId: String,
@@ -125,6 +127,21 @@ class WebViewStreamExtractor(
                     serverId = "vidnest_fun",
                     serverName = "💎 VidNest",
                     embedUrl = if (isTv) "https://vidnest.fun/tv/$tmdbId/$s/$ep" else "https://vidnest.fun/movie/$tmdbId"
+                ),
+                EmbedCandidate(
+                    serverId = "111movies_com",
+                    serverName = "🎞️ 111Movies",
+                    embedUrl = if (isTv) "https://111movies.com/tv/$tmdbId/$s/$ep" else "https://111movies.com/movie/$tmdbId"
+                ),
+                EmbedCandidate(
+                    serverId = "videasy_net",
+                    serverName = "🍿 Videasy",
+                    embedUrl = if (isTv) "https://player.videasy.net/tv/$tmdbId/$s/$ep" else "https://player.videasy.net/movie/$tmdbId"
+                ),
+                EmbedCandidate(
+                    serverId = "cinesrc_st",
+                    serverName = "🎥 CineSrc",
+                    embedUrl = if (isTv) "https://cinesrc.st/embed/tv/$tmdbId?s=$s&e=$ep" else "https://cinesrc.st/embed/movie/$tmdbId"
                 ),
                 EmbedCandidate(
                     serverId = "cinemaos_tech",
@@ -296,6 +313,7 @@ class WebViewStreamExtractor(
                 }
             }
 
+            activeOwner = this
             this.webView = nonNullWv
             onWebViewCreated?.invoke(nonNullWv)
 
@@ -1056,7 +1074,12 @@ class WebViewStreamExtractor(
             requestHeaders["Origin"] = originHost
         }
 
+        val captureGen = extractionGeneration.get()
         mainHandler.postDelayed({
+            if (extractionGeneration.get() != captureGen || activeOwner !== this) {
+                AppLogger.stream("⏭️ Ignoring stale extracted stream from superseded extractor")
+                return@postDelayed
+            }
             val streamLink = StreamLink(
                 serverId = candidate.serverId,
                 serverName = candidate.serverName,
@@ -1119,6 +1142,7 @@ class WebViewStreamExtractor(
             lower.contains("2vcdn") || lower.contains("vidcore") ||
             lower.contains("vidnest") || lower.contains("cinemaos") ||
             lower.contains("viduki") || lower.contains("videasy") ||
+            lower.contains("111movies") || lower.contains("cinesrc") ||
             lower.contains("multiembed") || lower.contains("streamingnow") ||
             lower.contains("autoembed") || lower.contains("orchestranova") ||
             lower.contains("bunnycdn") || lower.contains("cloudfront") ||
@@ -1434,6 +1458,12 @@ class WebViewStreamExtractor(
             timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
             val wv = webView
             webView = null
+            // Only reset the singleton sharedWebView if this extractor still owns it!
+            // Prevents an old episode's async release() from killing the next episode's load.
+            if (activeOwner !== null && activeOwner !== this) {
+                return
+            }
+            activeOwner = null
             onWebViewCreated?.invoke(null)
             wv?.apply {
                 stopLoading()
