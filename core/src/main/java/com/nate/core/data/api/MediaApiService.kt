@@ -174,12 +174,16 @@ interface MediaApiService {
     @GET("discover/movie")
     suspend fun getDiscoverMovies(
         @Query("with_genres") genreId: String?,
-        @Query("page") page: Int = 1
+        @Query("page") page: Int = 1,
+        @Query("sort_by") sortBy: String = "popularity.desc",
+        @Query("with_companies") companies: String? = null
     ): TmdbResponse<TmdbMediaDto>
 
     @GET("discover/tv")
     suspend fun getDiscoverTv(
         @Query("with_genres") genreId: String?,
-        @Query("page") page: Int = 1
+        @Query("page") page: Int = 1,
+        @Query("sort_by") sortBy: String = "popularity.desc",
+        @Query("with_companies") companies: String? = null
     ): TmdbResponse<TmdbMediaDto>
 }

@@ -167,7 +167,7 @@ class MediaDetailViewModel @Inject constructor(
     fun clearResume(season: Int = 0, episode: Int = 0) {
         viewModelScope.launch {
             runCatching {
-                repository.deletePlaybackResume(currentTmdbId, season, episode)
+                repository.deleteAllPlaybackResumesForMedia(currentTmdbId)
                 repository.deleteWatchHistory(currentTmdbId)
             }
             val state = _uiState.value

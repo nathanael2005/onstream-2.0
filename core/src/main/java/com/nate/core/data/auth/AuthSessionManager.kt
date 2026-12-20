@@ -508,4 +508,17 @@ class AuthSessionManager @Inject constructor(
             client.newCall(req).execute().close()
         }
     }
+
+    suspend fun deleteAllPlaybackResumesForMedia(tmdbId: String) = withContext(Dispatchers.IO) {
+        val (userId, token) = getValidAuth() ?: return@withContext
+        runCatching {
+            val req = Request.Builder()
+                .url("$SUPABASE_URL/rest/v1/natitv_playback_resume?user_id=eq.$userId&tmdb_id=eq.$tmdbId")
+                .header("apikey", SUPABASE_API_KEY)
+                .header("Authorization", "Bearer $token")
+                .delete()
+                .build()
+            client.newCall(req).execute().close()
+        }
+    }
 }

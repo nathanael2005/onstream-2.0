@@ -175,48 +175,33 @@ fun SearchScreen(
         ) {
             when (val state = uiState) {
                 is SearchUiState.Idle -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = "Search movies & TV series",
-                            color = Color.White,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Use the keyboard on the left or pick a quick topic below",
-                            color = Color(0xFF9CA3AF),
-                            fontSize = 13.sp
-                        )
-                        Spacer(modifier = Modifier.height(20.dp))
-                        val quickTopics = listOf("Action", "Marvel", "Sci-Fi", "Comedy", "Thriller", "Anime")
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            quickTopics.forEach { topic ->
-                                var chipFocused by remember { mutableStateOf(false) }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (chipFocused) palette.accent else palette.railSurface)
-                                        .border(
-                                            width = if (chipFocused) 2.dp else 1.dp,
-                                            color = if (chipFocused) Color.White else Color.White.copy(alpha = 0.14f),
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
-                                        .onFocusChanged { chipFocused = it.isFocused || it.hasFocus }
-                                        .clickable { viewModel.onQueryChange(topic) }
-                                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                                ) {
-                                    Text(
-                                        text = topic,
-                                        color = if (chipFocused) palette.onAccent else Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
+                    if (state.trending.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            TvCircularProgressIndicator(color = palette.accent)
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Text(
+                                text = "Trending Now",
+                                color = Color.White,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(bottom = 12.dp)
+                            )
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 142.dp),
+                                contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
+                                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(18.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(state.trending, key = { "tr_${it.mediaType}_${it.tmdbId}" }) { item ->
+                                    MovieCard(
+                                        mediaItem = item,
+                                        onClick = { onMediaClick(item) }
                                     )
                                 }
                             }

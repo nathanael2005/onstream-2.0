@@ -703,25 +703,39 @@ fun PlayerScreen(
                 }
 
                 // Hardware Lifecycle Observer: Pause on background, resume on foreground
+                // Capture episode identity per player instance so switching episodes never overwrites the next episode's resume
                 DisposableEffect(lifecycleOwner, exoPlayer) {
+                    val capturedTmdbId = viewModel.tmdbId
+                    val capturedSeason = viewModel.season ?: 0
+                    val capturedEpisode = viewModel.episode ?: 0
+                    val capturedTitle = viewModel.mediaTitle
+                    val capturedPoster = viewModel.posterUrl
+                    val capturedType = viewModel.mediaType
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                             exoPlayer.pause()
-                            viewModel.saveResume(exoPlayer.currentPosition, exoPlayer.duration)
+                            val pos = exoPlayer.currentPosition
+                            val dur = exoPlayer.duration
+                            if (pos >= 5000L) {
+                                viewModel.saveResume(pos, dur, capturedTmdbId, capturedSeason, capturedEpisode, capturedTitle, capturedPoster, capturedType)
+                            }
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose {
                         lifecycleOwner.lifecycle.removeObserver(observer)
-                        viewModel.saveResume(exoPlayer.currentPosition, exoPlayer.duration)
+                        val pos = exoPlayer.currentPosition
+                        val dur = exoPlayer.duration
+                        if (pos >= 5000L) {
+                            viewModel.saveResume(pos, dur, capturedTmdbId, capturedSeason, capturedEpisode, capturedTitle, capturedPoster, capturedType)
+                        }
                         exoPlayer.stop()
                         exoPlayer.clearMediaItems()
                         exoPlayer.release()
                     }
                 }
 
-                // Initial Resume Position & End-of-Stream Guards
-                var hasResumedInitialPosition by remember(readyState.activeStream.url) { mutableStateOf(false) }
+                // End-of-Stream Guard (initial resume position is now passed directly to setMediaItem)
                 var hasTriggeredEnded by remember(readyState.activeStream.url) { mutableStateOf(false) }
 
                 // Player Listener & Dynamic Track Extraction
@@ -741,15 +755,6 @@ fun PlayerScreen(
                                 val dur = exoPlayer.duration.coerceAtLeast(0)
                                 durationMs = dur
                                 viewModel.updateDuration(dur)
-
-                                if (!hasResumedInitialPosition) {
-                                    val savedPos = readyState.initialPositionMs
-                                    if (savedPos > 0L) {
-                                        exoPlayer.seekTo(savedPos)
-                                        AppLogger.player("Resumed playback at saved position: ${savedPos}ms")
-                                    }
-                                    hasResumedInitialPosition = true
-                                }
                             }
 
                             // Auto-advance to next episode once when video completes (and clear finished resume)
@@ -912,7 +917,13 @@ fun PlayerScreen(
                         .setSubtitleConfigurations(subtitleConfigs)
                         .build()
 
-                    exoPlayer.setMediaItem(mediaItem)
+                    val startPosMs = readyState.initialPositionMs.takeIf { it > 5000L } ?: C.TIME_UNSET
+                    if (startPosMs != C.TIME_UNSET) {
+                        AppLogger.player("Starting playback at saved resume position: ${startPosMs}ms")
+                        exoPlayer.setMediaItem(mediaItem, startPosMs)
+                    } else {
+                        exoPlayer.setMediaItem(mediaItem)
+                    }
                     exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
 
                     exoPlayer.prepare()

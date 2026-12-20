@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Search
@@ -51,6 +52,7 @@ import com.nate.tv.ui.theme.LocalAccentPalette
 
 sealed class NavItem(val route: String, val title: String, val icon: ImageVector) {
     data object Search : NavItem("search", "Search", Icons.Outlined.Search)
+    data object Categories : NavItem("categories", "Categories", Icons.Outlined.GridView)
     data object Home : NavItem("home", "Home", Icons.Outlined.Home)
     data object Movies : NavItem("movies", "Movies", Icons.Outlined.Movie)
     data object TvShows : NavItem("tv_shows", "TV Series", Icons.Outlined.Tv)
@@ -76,6 +78,7 @@ fun TvNavigationShell(
     val primaryItems = remember {
         listOf(
             NavItem.Search,
+            NavItem.Categories,
             NavItem.Home,
             NavItem.Movies,
             NavItem.TvShows,

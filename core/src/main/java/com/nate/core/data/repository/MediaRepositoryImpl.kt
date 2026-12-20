@@ -151,6 +151,58 @@ class MediaRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun discoverCategory(categoryId: String, page: Int): List<MediaItem> = withContext(Dispatchers.IO) {
+        try {
+            coroutineScope {
+                when (categoryId) {
+                    "action" -> {
+                        val m = async { runCatching { apiService.getDiscoverMovies("28", page, "popularity.desc").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val t = async { runCatching { apiService.getDiscoverTv("10759", page, "popularity.desc").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
+                        (m.await() + t.await())
+                    }
+                    "marvel" -> {
+                        val m = async { runCatching { apiService.getDiscoverMovies(null, page, "popularity.desc", companies = "420").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val t = async { runCatching { apiService.getDiscoverTv(null, page, "popularity.desc", companies = "420").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
+                        (m.await() + t.await())
+                    }
+                    "scifi" -> {
+                        val m = async { runCatching { apiService.getDiscoverMovies("878", page, "popularity.desc").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val t = async { runCatching { apiService.getDiscoverTv("10765", page, "popularity.desc").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
+                        (m.await() + t.await())
+                    }
+                    "comedy" -> {
+                        val m = async { runCatching { apiService.getDiscoverMovies("35", page, "popularity.desc").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val t = async { runCatching { apiService.getDiscoverTv("35", page, "popularity.desc").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
+                        (m.await() + t.await())
+                    }
+                    "thriller" -> {
+                        val m = async { runCatching { apiService.getDiscoverMovies("53", page, "popularity.desc").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val t = async { runCatching { apiService.getDiscoverTv("9648", page, "popularity.desc").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
+                        (m.await() + t.await())
+                    }
+                    "anime" -> {
+                        val m = async { runCatching { apiService.getDiscoverMovies("16", page, "popularity.desc").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val t = async { runCatching { apiService.getDiscoverTv("16", page, "popularity.desc").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
+                        (m.await() + t.await())
+                    }
+                    "horror" -> {
+                        apiService.getDiscoverMovies("27", page, "popularity.desc").results.map { it.toDomain("movie") }
+                    }
+                    "drama" -> {
+                        val m = async { runCatching { apiService.getDiscoverMovies("18", page, "popularity.desc").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val t = async { runCatching { apiService.getDiscoverTv("18", page, "popularity.desc").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
+                        (m.await() + t.await())
+                    }
+                    else -> getTrending(page)
+                }
+                    .filter { !it.posterPath.isNullOrBlank() }
+                    .distinctBy { "${it.mediaType}_${it.tmdbId}" }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     override suspend fun getMediaDetail(type: String, tmdbId: String): MediaItem = withContext(Dispatchers.IO) {
         try {
             if (type == "tv") {
@@ -416,6 +468,13 @@ class MediaRepositoryImpl @Inject constructor(
         playbackResumeDao.deletePlaybackResumeById(compositeId)
         if (authSessionManager?.getCurrentSession()?.isSignedIn == true) {
             authSessionManager.deletePlaybackResume(tmdbId, season, episode)
+        }
+    }
+
+    override suspend fun deleteAllPlaybackResumesForMedia(tmdbId: String) = withContext(Dispatchers.IO) {
+        playbackResumeDao.deleteAllResumesForMedia(tmdbId)
+        if (authSessionManager?.getCurrentSession()?.isSignedIn == true) {
+            authSessionManager.deleteAllPlaybackResumesForMedia(tmdbId)
         }
     }
 

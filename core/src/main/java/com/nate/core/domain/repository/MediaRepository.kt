@@ -21,6 +21,8 @@ interface MediaRepository {
 
     suspend fun searchMedia(query: String, page: Int): List<MediaItem>
 
+    suspend fun discoverCategory(categoryId: String, page: Int): List<MediaItem>
+
     suspend fun getMediaDetail(type: String, tmdbId: String): MediaItem
 
     suspend fun getFullMediaDetail(type: String, tmdbId: String): com.nate.core.domain.model.MediaDetail
@@ -51,6 +53,7 @@ interface MediaRepository {
     suspend fun getLatestPlaybackResume(tmdbId: String): PlaybackResume?
     suspend fun savePlaybackResume(item: PlaybackResume)
     suspend fun deletePlaybackResume(tmdbId: String, season: Int, episode: Int)
+    suspend fun deleteAllPlaybackResumesForMedia(tmdbId: String)
 
     // Account Isolation & Cloud Sync
     suspend fun clearLocalUserData()

@@ -59,6 +59,9 @@ interface PlaybackResumeDao {
     @Query("DELETE FROM playback_resume WHERE id = :id")
     suspend fun deletePlaybackResumeById(id: String)
 
+    @Query("DELETE FROM playback_resume WHERE tmdbId = :tmdbId")
+    suspend fun deleteAllResumesForMedia(tmdbId: String)
+
     @Query("DELETE FROM playback_resume")
     suspend fun clearAll()
 }

@@ -14,7 +14,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 sealed interface SearchUiState {
-    object Idle : SearchUiState
+    data class Idle(val trending: List<MediaItem> = emptyList()) : SearchUiState
     object Loading : SearchUiState
     data class Success(val query: String, val results: List<MediaItem>) : SearchUiState
     data class Error(val message: String) : SearchUiState
@@ -28,17 +28,35 @@ class SearchViewModel @Inject constructor(
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
 
-    private val _uiState = MutableStateFlow<SearchUiState>(SearchUiState.Idle)
+    private val _uiState = MutableStateFlow<SearchUiState>(SearchUiState.Idle())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
+    private var cachedTrending: List<MediaItem> = emptyList()
     private var searchJob: Job? = null
+
+    init {
+        loadTrending()
+    }
+
+    private fun loadTrending() {
+        viewModelScope.launch {
+            val items = runCatching { repository.getTrending(1) }
+                .getOrDefault(emptyList())
+                .filter { (it.mediaType == "movie" || it.mediaType == "tv") && !it.posterPath.isNullOrBlank() }
+            cachedTrending = items
+            if (_query.value.isBlank()) {
+                _uiState.value = SearchUiState.Idle(trending = items)
+            }
+        }
+    }
 
     fun onQueryChange(newQuery: String) {
         _query.value = newQuery
         searchJob?.cancel()
 
         if (newQuery.isBlank()) {
-            _uiState.value = SearchUiState.Idle
+            _uiState.value = SearchUiState.Idle(trending = cachedTrending)
+            if (cachedTrending.isEmpty()) loadTrending()
             return
         }
 

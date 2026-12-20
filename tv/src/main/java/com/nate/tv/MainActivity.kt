@@ -24,6 +24,8 @@ import com.nate.core.data.local.PlayerPreferences
 import com.nate.core.data.local.PlayerSettings
 import com.nate.tv.presentation.auth.AuthScreen
 import com.nate.tv.presentation.auth.AuthViewModel
+import com.nate.tv.presentation.categories.CategoriesScreen
+import com.nate.tv.presentation.categories.CategoriesViewModel
 import com.nate.tv.presentation.details.MediaDetailScreen
 import com.nate.tv.presentation.details.MediaDetailViewModel
 import com.nate.tv.presentation.home.HomeScreen
@@ -70,6 +72,7 @@ class MainActivity : ComponentActivity() {
     private val detailViewModel: MediaDetailViewModel by viewModels()
     private val playerViewModel: PlayerViewModel by viewModels()
     private val authViewModel: AuthViewModel by viewModels()
+    private val categoriesViewModel: CategoriesViewModel by viewModels()
 
     @OptIn(ExperimentalTvMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -241,6 +244,14 @@ class MainActivity : ComponentActivity() {
                                         )
                                         "search" -> SearchScreen(
                                             viewModel = searchViewModel,
+                                            onMediaClick = { mediaItem ->
+                                                backStack.add(ScreenNav.Details(mediaItem.tmdbId, mediaItem.mediaType))
+                                            },
+                                            drawerFocusRequester = drawerFocusRequester,
+                                            contentFocusRequester = contentFocusRequester
+                                        )
+                                        "categories" -> CategoriesScreen(
+                                            viewModel = categoriesViewModel,
                                             onMediaClick = { mediaItem ->
                                                 backStack.add(ScreenNav.Details(mediaItem.tmdbId, mediaItem.mediaType))
                                             },

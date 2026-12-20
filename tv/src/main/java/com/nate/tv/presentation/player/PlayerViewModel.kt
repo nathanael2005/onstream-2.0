@@ -147,7 +147,7 @@ class PlayerViewModel @Inject constructor(
         this.mediaType = type
         this.season = season
         this.episode = episode
-        this.pendingResumePosition = resumePositionMs
+        this.pendingResumePosition = if (forceStartFromBeginning) 0L else resumePositionMs
 
         val sNum = season ?: 1
         val epNum = episode ?: 1
@@ -557,8 +557,51 @@ class PlayerViewModel @Inject constructor(
             return
         }
 
-        // 2. Season finale reached -> roll over to first episode of the next season
+        // 2. Fetch current season if not yet loaded, then roll over to next season on finale
         viewModelScope.launch {
+            val loadedEpisodes = if (episodesInSeason.isEmpty()) {
+                runCatching { repository.getTvSeasonDetail(tmdbId, currentSeasonNum) }
+                    .getOrNull()
+                    ?.episodes
+                    ?.also { _availableEpisodes.value = it }
+                    ?: emptyList()
+            } else {
+                episodesInSeason
+            }
+
+            val nextLoaded = loadedEpisodes
+                .sortedBy { it.episodeNumber }
+                .firstOrNull { it.episodeNumber > currentEpNum }
+            if (nextLoaded != null) {
+                AppLogger.player("Advancing to next episode (fetched): S$currentSeasonNum:E${nextLoaded.episodeNumber} ${nextLoaded.name}")
+                loadMedia(
+                    tmdbId,
+                    mediaType,
+                    currentSeasonNum,
+                    nextLoaded.episodeNumber,
+                    context,
+                    resumePositionMs = 0L,
+                    forceStartFromBeginning = true
+                )
+                return@launch
+            }
+
+            // If episode list could not be loaded at all, fall back to sequential next episode
+            if (loadedEpisodes.isEmpty()) {
+                val fallbackEp = currentEpNum + 1
+                AppLogger.player("Episode list unavailable; trying sequential S$currentSeasonNum:E$fallbackEp")
+                loadMedia(
+                    tmdbId,
+                    mediaType,
+                    currentSeasonNum,
+                    fallbackEp,
+                    context,
+                    resumePositionMs = 0L,
+                    forceStartFromBeginning = true
+                )
+                return@launch
+            }
+
             val nextSeasonNum = seasonNumbers.firstOrNull { it > currentSeasonNum }
                 ?: if (totalSeasons > 0 && currentSeasonNum < totalSeasons) currentSeasonNum + 1
                 else currentSeasonNum + 1
@@ -673,41 +716,51 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    fun saveResume(positionMs: Long, durationMs: Long) {
-        if (positionMs > 0 && tmdbId.isNotEmpty()) {
-            viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    val now = System.currentTimeMillis()
-                    val isFinished = durationMs > 0 && positionMs >= (durationMs * 0.92).toLong()
-                    if (isFinished) {
-                        // Clear resume on finished episodes so rewatching / auto-next never jumps to the end
-                        repository.deletePlaybackResume(tmdbId, season ?: 0, episode ?: 0)
-                    } else {
-                        repository.savePlaybackResume(
-                            PlaybackResume(
-                                tmdbId = tmdbId,
-                                seasonNumber = season ?: 0,
-                                episodeNumber = episode ?: 0,
-                                positionMs = positionMs,
-                                durationMs = durationMs,
-                                updatedAt = now
-                            )
+    fun saveResume(
+        positionMs: Long,
+        durationMs: Long,
+        targetTmdbId: String = tmdbId,
+        targetSeason: Int = season ?: 0,
+        targetEpisode: Int = episode ?: 0,
+        targetTitle: String = mediaTitle,
+        targetPosterUrl: String? = posterUrl,
+        targetMediaType: String = mediaType
+    ) {
+        if (targetTmdbId.isEmpty()) return
+        val isFinished = durationMs > 0 && positionMs >= (durationMs * 0.92).toLong()
+        if (!isFinished && positionMs < 5000L) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val now = System.currentTimeMillis()
+                if (isFinished) {
+                    // Clear resume on finished episodes so rewatching / auto-next never jumps to the end
+                    repository.deletePlaybackResume(targetTmdbId, targetSeason, targetEpisode)
+                } else {
+                    repository.savePlaybackResume(
+                        PlaybackResume(
+                            tmdbId = targetTmdbId,
+                            seasonNumber = targetSeason,
+                            episodeNumber = targetEpisode,
+                            positionMs = positionMs,
+                            durationMs = durationMs,
+                            updatedAt = now
                         )
-                    }
-                    if (mediaTitle.isNotBlank()) {
-                        repository.saveWatchHistory(
-                            WatchHistory(
-                                tmdbId = tmdbId,
-                                title = mediaTitle,
-                                posterPath = posterUrl,
-                                mediaType = mediaType.ifBlank { "movie" },
-                                lastWatchedTime = now,
-                                isFinished = isFinished
-                            )
+                    )
+                }
+                if (targetTitle.isNotBlank()) {
+                    repository.saveWatchHistory(
+                        WatchHistory(
+                            tmdbId = targetTmdbId,
+                            title = targetTitle,
+                            posterPath = targetPosterUrl,
+                            mediaType = targetMediaType.ifBlank { "movie" },
+                            lastWatchedTime = now,
+                            isFinished = isFinished
                         )
-                    }
-                } catch (_: Exception) {}
-            }
+                    )
+                }
+            } catch (_: Exception) {}
         }
     }
 
