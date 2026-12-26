@@ -46,6 +46,7 @@ object SubtitleFetcher {
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
 
@@ -322,17 +323,36 @@ object SubtitleFetcher {
         else -> code.lowercase()
     }
 
-    suspend fun downloadSubtitleText(url: String): String? = withContext(Dispatchers.IO) {
+    suspend fun downloadSubtitleText(
+        url: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): String? = withContext(Dispatchers.IO) {
         if (!url.startsWith("http")) return@withContext null
         textCache[url]?.let { return@withContext it }
         try {
-            val ua = if (url.contains("opensubtitles.org")) OPENSUB_UA else USER_AGENT
-            val req = Request.Builder()
+            val lowerUrl = url.lowercase()
+            val isOpenSubtitlesHost = lowerUrl.contains("opensubtitles") || lowerUrl.contains("strem.io")
+            val ua = when {
+                lowerUrl.contains("opensubtitles.org") -> OPENSUB_UA
+                else -> extraHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                    ?: USER_AGENT
+            }
+            val reqBuilder = Request.Builder()
                 .url(url)
                 .header("User-Agent", ua)
-                .build()
+                .header("Accept", "*/*")
 
-            http().newCall(req).execute().use { resp ->
+            // Pass embed Referer/Origin for sniffed sidecar tracks (avoids CDN 403s),
+            // while keeping OpenSubtitles requests free of unrelated embed headers.
+            if (!isOpenSubtitlesHost && extraHeaders.isNotEmpty()) {
+                extraHeaders.forEach { (k, v) ->
+                    if ((k.equals("Referer", ignoreCase = true) || k.equals("Origin", ignoreCase = true)) && v.isNotBlank()) {
+                        reqBuilder.header(k, v)
+                    }
+                }
+            }
+
+            http().newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     AppLogger.w("SUBTITLES", "Subtitle download HTTP ${resp.code} for $url")
                     return@withContext null
@@ -347,6 +367,16 @@ object SubtitleFetcher {
                     bytes
                 }
                 val decoded = decodeSmartCharset(textBytes).removePrefix("\uFEFF")
+                val trimmed = decoded.trimStart()
+                // Never cache HTML/JSON error pages as valid subtitle text
+                if (trimmed.isEmpty() ||
+                    trimmed.startsWith("<!DOCTYPE", ignoreCase = true) ||
+                    trimmed.startsWith("<html", ignoreCase = true) ||
+                    trimmed.startsWith("{\"error", ignoreCase = true)
+                ) {
+                    AppLogger.w("SUBTITLES", "Rejected non-subtitle response body for $url")
+                    return@withContext null
+                }
                 if (textCache.size > 16) textCache.clear()
                 textCache[url] = decoded
                 decoded

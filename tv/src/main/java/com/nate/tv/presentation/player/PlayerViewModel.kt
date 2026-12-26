@@ -39,6 +39,12 @@ import okhttp3.OkHttpClient
 import javax.inject.Inject
 import javax.inject.Named
 
+data class SubtitleStatusToast(
+    val id: Long,
+    val message: String,
+    val isError: Boolean = false
+)
+
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
     private val repository: MediaRepository,
@@ -75,6 +81,14 @@ class PlayerViewModel @Inject constructor(
 
     private val _subtitlesEnabled = MutableStateFlow(true)
     val subtitlesEnabled: StateFlow<Boolean> = _subtitlesEnabled.asStateFlow()
+
+    private val _subtitleToast = MutableStateFlow<SubtitleStatusToast?>(null)
+    val subtitleToast: StateFlow<SubtitleStatusToast?> = _subtitleToast.asStateFlow()
+
+    private val _isSubtitleDownloading = MutableStateFlow(false)
+    val isSubtitleDownloading: StateFlow<Boolean> = _isSubtitleDownloading.asStateFlow()
+
+    private var userManuallySelectedSubtitle: Boolean = false
 
     private val _playerSettings = MutableStateFlow(PlayerSettings())
     val playerSettings: StateFlow<PlayerSettings> = _playerSettings.asStateFlow()
@@ -163,6 +177,9 @@ class PlayerViewModel @Inject constructor(
         _activeSubtitleCues.value = emptyList()
         _thumbnailCues.value = emptyList()
         _subtitleDelayMs.value = 0L
+        _subtitleToast.value = null
+        _isSubtitleDownloading.value = false
+        userManuallySelectedSubtitle = false
         _subtitlesEnabled.value = _playerSettings.value.autoEnableSubtitles
         loadStartedAtMs = android.os.SystemClock.elapsedRealtime()
         cachedImdbId = null
@@ -331,6 +348,18 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    private fun showSubtitleToast(message: String, isError: Boolean = false) {
+        _subtitleToast.value = SubtitleStatusToast(
+            id = System.nanoTime(),
+            message = message,
+            isError = isError
+        )
+    }
+
+    fun clearSubtitleToast() {
+        _subtitleToast.value = null
+    }
+
     private fun startAutoSubtitleFetch(
         tmdbId: String,
         isTv: Boolean,
@@ -344,20 +373,29 @@ class PlayerViewModel @Inject constructor(
             if (fetched.isNotEmpty()) {
                 val merged = mergeSubtitles(fetched, _externalSubtitles.value)
                 _externalSubtitles.value = merged
-                if (_subtitlesEnabled.value && _activeExternalSubtitleUrl.value == null) {
+                // Never overwrite a track the user already picked manually (or disabled)
+                if (!userManuallySelectedSubtitle && _subtitlesEnabled.value && _activeExternalSubtitleUrl.value == null) {
                     val candidates = (
                         merged.filter { it.lang == "en" || it.lang.startsWith("en-") } +
                             merged.filterNot { it.lang == "en" || it.lang.startsWith("en-") }
-                        ).take(3)
+                        ).take(4)
+                    val headers = _activeStream.value?.headers ?: emptyMap()
                     for (candidate in candidates) {
-                        val raw = SubtitleFetcher.downloadSubtitleText(candidate.url) ?: continue
+                        if (userManuallySelectedSubtitle || !_subtitlesEnabled.value || _activeExternalSubtitleUrl.value != null) {
+                            break
+                        }
+                        val raw = SubtitleFetcher.downloadSubtitleText(candidate.url, headers) ?: continue
                         val cues = withContext(Dispatchers.Default) {
                             SubtitleParser.parseCues(raw)
                         }
                         if (cues.isNotEmpty()) {
-                            _activeExternalSubtitleUrl.value = candidate.url
-                            _activeSubtitleCues.value = cues
-                            AppLogger.i("SUBTITLES", "Auto-loaded ${cues.size} cues for ${candidate.label}")
+                            // Re-check after suspend so auto-load never clobbers a user choice
+                            if (!userManuallySelectedSubtitle && _subtitlesEnabled.value && _activeExternalSubtitleUrl.value == null) {
+                                _activeExternalSubtitleUrl.value = candidate.url
+                                _activeSubtitleCues.value = cues
+                                AppLogger.i("SUBTITLES", "Auto-loaded ${cues.size} cues for ${candidate.label}")
+                                showSubtitleToast("Subtitle downloaded successfully • ${candidate.label}")
+                            }
                             break
                         }
                     }
@@ -377,36 +415,69 @@ class PlayerViewModel @Inject constructor(
         return out
     }
 
-    fun selectExternalSubtitle(subtitle: SubtitleLink) {
+    fun selectExternalSubtitle(subtitle: SubtitleLink, isUserAction: Boolean = true) {
+        if (isUserAction) {
+            userManuallySelectedSubtitle = true
+        }
+        val previousUrl = _activeExternalSubtitleUrl.value
+        val previousCues = _activeSubtitleCues.value
+        val previousEnabled = _subtitlesEnabled.value
+
         _subtitlesEnabled.value = true
-        _activeExternalSubtitleUrl.value = subtitle.url
+        _isSubtitleDownloading.value = true
+        if (isUserAction) {
+            showSubtitleToast("Downloading subtitle: ${subtitle.label}...")
+        }
         subtitleDownloadJob?.cancel()
         subtitleDownloadJob = viewModelScope.launch {
-            val raw = SubtitleFetcher.downloadSubtitleText(subtitle.url)
-            if (raw != null) {
-                val cues = withContext(Dispatchers.Default) {
+            val headers = _activeStream.value?.headers ?: emptyMap()
+            val raw = SubtitleFetcher.downloadSubtitleText(subtitle.url, headers)
+            val cues = if (raw != null) {
+                withContext(Dispatchers.Default) {
                     SubtitleParser.parseCues(raw)
                 }
+            } else {
+                emptyList()
+            }
+            _isSubtitleDownloading.value = false
+            if (cues.isNotEmpty()) {
+                _activeExternalSubtitleUrl.value = subtitle.url
                 _activeSubtitleCues.value = cues
                 AppLogger.i("SUBTITLES", "Loaded ${cues.size} cues for ${subtitle.label}")
+                showSubtitleToast("Subtitle downloaded successfully • ${subtitle.label}")
             } else {
-                _activeSubtitleCues.value = emptyList()
+                // Revert so the dialog doesn't claim a failed track is ACTIVE
+                if (isUserAction) {
+                    _subtitlesEnabled.value = previousEnabled
+                    _activeExternalSubtitleUrl.value = previousUrl
+                    _activeSubtitleCues.value = previousCues
+                    showSubtitleToast("Subtitle failed to load — try another track", isError = true)
+                }
+                AppLogger.w("SUBTITLES", "Failed to load valid cues for ${subtitle.label} (${subtitle.url})")
             }
         }
     }
 
-    fun useEmbeddedSubtitleTrack() {
+    fun useEmbeddedSubtitleTrack(label: String? = null) {
+        userManuallySelectedSubtitle = true
         _subtitlesEnabled.value = true
         _activeExternalSubtitleUrl.value = null
+        _isSubtitleDownloading.value = false
         subtitleDownloadJob?.cancel()
         _activeSubtitleCues.value = emptyList()
+        if (!label.isNullOrBlank()) {
+            showSubtitleToast("Subtitle changed • $label")
+        }
     }
 
     fun disableSubtitles() {
+        userManuallySelectedSubtitle = true
         _subtitlesEnabled.value = false
         _activeExternalSubtitleUrl.value = null
+        _isSubtitleDownloading.value = false
         subtitleDownloadJob?.cancel()
         _activeSubtitleCues.value = emptyList()
+        showSubtitleToast("Subtitles turned off")
     }
 
     fun resetSubtitleDelay() {
@@ -521,10 +592,10 @@ class PlayerViewModel @Inject constructor(
         if (streamLink.subtitles.isNotEmpty()) {
             val merged = mergeSubtitles(_externalSubtitles.value, streamLink.subtitles)
             _externalSubtitles.value = merged
-            if (_subtitlesEnabled.value && _activeExternalSubtitleUrl.value == null) {
+            if (!userManuallySelectedSubtitle && _subtitlesEnabled.value && _activeExternalSubtitleUrl.value == null) {
                 val preferred = merged.firstOrNull { it.lang == "en" || it.lang.startsWith("en-") }
                     ?: merged.first()
-                selectExternalSubtitle(preferred)
+                selectExternalSubtitle(preferred, isUserAction = false)
             }
         }
 
@@ -958,6 +1029,9 @@ class PlayerViewModel @Inject constructor(
         _activeExternalSubtitleUrl.value = null
         _activeSubtitleCues.value = emptyList()
         _thumbnailCues.value = emptyList()
+        _subtitleToast.value = null
+        _isSubtitleDownloading.value = false
+        userManuallySelectedSubtitle = false
         _audioTracks.value = emptyList()
         _availableEpisodes.value = emptyList()
         totalSeasons = 0

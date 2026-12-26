@@ -161,9 +161,21 @@ fun PlayerScreen(
     val activeSubtitleCues by viewModel.activeSubtitleCues.collectAsState()
     val thumbnailCues by viewModel.thumbnailCues.collectAsState()
     val subtitlesEnabled by viewModel.subtitlesEnabled.collectAsState()
+    val subtitleToast by viewModel.subtitleToast.collectAsState()
+    val isSubtitleDownloading by viewModel.isSubtitleDownloading.collectAsState()
     val playerSettings by viewModel.playerSettings.collectAsState()
     val extractorWebView by viewModel.extractorWebView.collectAsState()
     val palette = LocalAccentPalette.current
+
+    var activeEmbeddedTrack by remember(tmdbId, season, episode) { mutableStateOf<SubtitleTrack?>(null) }
+
+    // Auto-dismiss subtitle status toast after 3.5 seconds
+    LaunchedEffect(subtitleToast?.id) {
+        if (subtitleToast != null) {
+            delay(3500L)
+            viewModel.clearSubtitleToast()
+        }
+    }
 
     var showWebInspector by remember { mutableStateOf(false) }
     var showNerdStats by remember { mutableStateOf(false) }
@@ -492,17 +504,21 @@ fun PlayerScreen(
                                 embeddedSubtitles = emptyList(),
                                 subtitleDelayMs = subtitleDelayMs,
                                 onDisableSubtitles = {
+                                    activeEmbeddedTrack = null
                                     viewModel.disableSubtitles()
                                     showSubtitleDialog = false
                                 },
                                 onSelectExternal = { sub ->
+                                    activeEmbeddedTrack = null
                                     viewModel.selectExternalSubtitle(sub)
                                     showSubtitleDialog = false
                                 },
                                 onSelectEmbedded = { showSubtitleDialog = false },
                                 onAdjustDelay = { delta -> viewModel.adjustSubtitleDelay(delta) },
                                 onResetDelay = { viewModel.resetSubtitleDelay() },
-                                onDismiss = { showSubtitleDialog = false }
+                                onDismiss = { showSubtitleDialog = false },
+                                activeEmbeddedTrackId = activeEmbeddedTrack?.let { "${it.id}_${it.trackIndex}" },
+                                isDownloading = isSubtitleDownloading
                             )
                         }
 
@@ -980,13 +996,28 @@ fun PlayerScreen(
                     exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
                 }
 
-                // Keep ExoPlayer native text track disabled when rendering our synced external SRT/VTT overlay
-                LaunchedEffect(exoPlayer, subtitlesEnabled, activeExternalSubtitleUrl) {
+                // Single source of truth for ExoPlayer native text track selection:
+                // - External overlay active or subtitles OFF -> disable & clear native text overrides
+                // - Embedded track active -> enable native text and apply the chosen override
+                LaunchedEffect(exoPlayer, subtitlesEnabled, activeExternalSubtitleUrl, activeEmbeddedTrack) {
                     val useNativeText = subtitlesEnabled && activeExternalSubtitleUrl == null
-                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                        .buildUpon()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !useNativeText)
-                        .build()
+                    val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                    if (!useNativeText) {
+                        builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    } else {
+                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        val chosen = activeEmbeddedTrack
+                        if (chosen != null) {
+                            if (chosen.trackGroup != null && chosen.trackIndex != -1) {
+                                builder.setOverrideForType(TrackSelectionOverride(chosen.trackGroup, chosen.trackIndex))
+                            } else {
+                                builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                    .setPreferredTextLanguage(chosen.lang)
+                            }
+                        }
+                    }
+                    exoPlayer.trackSelectionParameters = builder.build()
                 }
 
                 // 3. Smooth Timeline, Subtitle Sync & Periodic Resume Auto-Save
@@ -1582,36 +1613,44 @@ fun PlayerScreen(
                         embeddedSubtitles = dynamicSubtitles,
                         subtitleDelayMs = subtitleDelayMs,
                         onDisableSubtitles = {
+                            activeEmbeddedTrack = null
                             viewModel.disableSubtitles()
                             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                 .buildUpon()
+                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                                 .build()
                             showSubtitleDialog = false
                         },
                         onSelectExternal = { sub ->
+                            activeEmbeddedTrack = null
                             viewModel.selectExternalSubtitle(sub)
                             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                 .buildUpon()
+                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                                 .build()
                             showSubtitleDialog = false
                         },
                         onSelectEmbedded = { track ->
-                            viewModel.useEmbeddedSubtitleTrack()
+                            activeEmbeddedTrack = track
+                            viewModel.useEmbeddedSubtitleTrack(track.label)
                             val builder = exoPlayer.trackSelectionParameters.buildUpon()
                                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                             if (track.trackGroup != null && track.trackIndex != -1) {
                                 builder.setOverrideForType(TrackSelectionOverride(track.trackGroup, track.trackIndex))
                             } else {
-                                builder.setPreferredTextLanguage(track.lang)
+                                builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                    .setPreferredTextLanguage(track.lang)
                             }
                             exoPlayer.trackSelectionParameters = builder.build()
                             showSubtitleDialog = false
                         },
                         onAdjustDelay = { delta -> viewModel.adjustSubtitleDelay(delta) },
                         onResetDelay = { viewModel.resetSubtitleDelay() },
-                        onDismiss = { showSubtitleDialog = false }
+                        onDismiss = { showSubtitleDialog = false },
+                        activeEmbeddedTrackId = activeEmbeddedTrack?.let { "${it.id}_${it.trackIndex}" },
+                        isDownloading = isSubtitleDownloading
                     )
                 }
 
@@ -1960,6 +1999,37 @@ fun PlayerScreen(
                             onDismiss = { showServerDialog = false }
                         )
                     }
+                }
+            }
+        }
+
+        // Global Subtitle Status Banner (shows "Subtitle downloaded successfully" on auto-load & manual switch)
+        AnimatedVisibility(
+            visible = subtitleToast != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 24.dp)
+        ) {
+            val toast = subtitleToast
+            if (toast != null) {
+                val borderColor = if (toast.isError) Color(0xFFEF4444) else palette.accent
+                val textColor = if (toast.isError) Color(0xFFFCA5A5) else Color.White
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xEB0B0F17))
+                        .border(1.5.dp, borderColor, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = toast.message,
+                        color = textColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
                 }
             }
         }

@@ -56,7 +56,9 @@ fun SubtitleSelectorDialog(
     onSelectEmbedded: (SubtitleTrack) -> Unit,
     onAdjustDelay: (Long) -> Unit,
     onResetDelay: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    activeEmbeddedTrackId: String? = null,
+    isDownloading: Boolean = false
 ) {
     val palette = LocalAccentPalette.current
     val firstFocus = remember { FocusRequester() }
@@ -90,8 +92,16 @@ fun SubtitleSelectorDialog(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = if (subtitlesEnabled) "ON" else "OFF",
-                        color = if (subtitlesEnabled) Color(0xFF4ADE80) else Color(0xFFF87171),
+                        text = when {
+                            isDownloading -> "DOWNLOADING..."
+                            subtitlesEnabled -> "ON"
+                            else -> "OFF"
+                        },
+                        color = when {
+                            isDownloading -> palette.accent
+                            subtitlesEnabled -> Color(0xFF4ADE80)
+                            else -> Color(0xFFF87171)
+                        },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -189,7 +199,9 @@ fun SubtitleSelectorDialog(
 
                     // Embedded Stream Tracks
                     items(embeddedSubtitles) { track ->
-                        val isSelected = subtitlesEnabled && activeExternalSubtitleUrl == null && track.isSelected
+                        val trackKey = "${track.id}_${track.trackIndex}"
+                        val isSelected = subtitlesEnabled && activeExternalSubtitleUrl == null &&
+                            if (activeEmbeddedTrackId != null) activeEmbeddedTrackId == trackKey else track.isSelected
                         SubtitleOptionRow(
                             title = track.label,
                             subtitle = "Embedded stream track",
@@ -234,7 +246,7 @@ private fun SyncChipButton(
                 color = if (isFocused) Color.White else Color(0xFF24324D),
                 shape = RoundedCornerShape(8.dp)
             )
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
             .onKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown &&
                     (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
@@ -291,7 +303,7 @@ private fun SubtitleOptionRow(
                 },
                 shape = RoundedCornerShape(10.dp)
             )
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
             .onKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown &&
                     (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||

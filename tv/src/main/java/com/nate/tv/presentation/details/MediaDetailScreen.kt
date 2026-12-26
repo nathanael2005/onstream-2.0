@@ -6,12 +6,15 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,6 +28,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
@@ -53,24 +60,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.ExperimentalComposeUiApi
 import android.content.Intent
 import android.net.Uri
+import android.view.KeyEvent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -83,6 +96,8 @@ import com.nate.core.domain.model.MediaItem
 import com.nate.tv.ui.components.AnimatedIconSwap
 import com.nate.tv.ui.components.TvCircularProgressIndicator
 import com.nate.tv.ui.theme.LocalAccentPalette
+
+private enum class DetailPage { HERO, SEASONS, SIMILAR }
 
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -98,11 +113,20 @@ fun MediaDetailScreen(
     val palette = LocalAccentPalette.current
     val context = LocalContext.current
     val playButtonFocusRequester = remember { FocusRequester() }
+    val addToListFocusRequester = remember { FocusRequester() }
     val episodesFocusRequester = remember { FocusRequester() }
+    val similarFirstFocusRequester = remember { FocusRequester() }
     var showSeasonsPage by remember(tmdbId) { mutableStateOf(false) }
+    var showSimilarPage by remember(tmdbId) { mutableStateOf(false) }
+    var returnFocusToAddToList by remember(tmdbId) { mutableStateOf(false) }
 
-    BackHandler(enabled = showSeasonsPage) {
-        showSeasonsPage = false
+    BackHandler(enabled = showSeasonsPage || showSimilarPage) {
+        if (showSimilarPage) {
+            returnFocusToAddToList = true
+            showSimilarPage = false
+        } else {
+            showSeasonsPage = false
+        }
     }
 
     LaunchedEffect(tmdbId, mediaType) {
@@ -167,217 +191,359 @@ fun MediaDetailScreen(
                 val isTv = item.mediaType == "tv"
                 val episodes = state.currentSeasonDetail?.episodes.orEmpty()
 
-                if (showSeasonsPage && isTv && detail.seasons.isNotEmpty()) {
-                    // Dedicated Full-Screen Seasons & Episodes Page
-                    LaunchedEffect(Unit) {
-                        try {
-                            episodesFocusRequester.requestFocus()
-                        } catch (_: Exception) {}
-                    }
+                val activePage = when {
+                    showSeasonsPage && isTv && detail.seasons.isNotEmpty() -> DetailPage.SEASONS
+                    showSimilarPage && detail.similar.isNotEmpty() -> DetailPage.SIMILAR
+                    else -> DetailPage.HERO
+                }
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(palette.appBackground)
-                            .padding(horizontal = 36.dp, vertical = 28.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            var isBackFocused by remember { mutableStateOf(false) }
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isBackFocused) palette.accent else palette.railSurface
-                                    )
-                                    .border(
-                                        width = 1.5.dp,
-                                        color = if (isBackFocused) palette.accent else Color.White.copy(alpha = 0.85f),
-                                        shape = CircleShape
-                                    )
-                                    .onFocusChanged { isBackFocused = it.isFocused || it.hasFocus }
-                                    .clickable { showSeasonsPage = false },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back to Details",
-                                    tint = if (isBackFocused) palette.onAccent else Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-
-                            Column {
-                                Text(
-                                    text = item.title,
-                                    color = Color(0xFF9CA3AF),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = "Seasons & Episodes",
-                                    color = Color.White,
-                                    fontSize = 24.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                AnimatedContent(
+                    targetState = activePage,
+                    transitionSpec = {
+                        when {
+                            targetState == DetailPage.SIMILAR ->
+                                (slideInVertically(tween(260)) { it } + fadeIn(tween(220))) togetherWith
+                                    (slideOutVertically(tween(260)) { -it / 3 } + fadeOut(tween(180)))
+                            initialState == DetailPage.SIMILAR ->
+                                (slideInVertically(tween(260)) { -it / 3 } + fadeIn(tween(220))) togetherWith
+                                    (slideOutVertically(tween(260)) { it } + fadeOut(tween(180)))
+                            else ->
+                                fadeIn(tween(180)) togetherWith fadeOut(tween(150))
                         }
+                    },
+                    label = "DetailPageTransition"
+                ) { page ->
+                    when (page) {
+                        DetailPage.SEASONS -> {
+                            // Dedicated Full-Screen Seasons & Episodes Page
+                            LaunchedEffect(Unit) {
+                                delay(60L)
+                                runCatching { episodesFocusRequester.requestFocus() }
+                            }
 
-                        Spacer(modifier = Modifier.height(18.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(palette.appBackground)
+                                    .padding(horizontal = 36.dp, vertical = 28.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    var isBackFocused by remember { mutableStateOf(false) }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isBackFocused) palette.accent else palette.railSurface
+                                            )
+                                            .border(
+                                                width = 1.5.dp,
+                                                color = if (isBackFocused) palette.accent else Color.White.copy(alpha = 0.85f),
+                                                shape = CircleShape
+                                            )
+                                            .onFocusChanged { isBackFocused = it.isFocused || it.hasFocus }
+                                            .clickable { showSeasonsPage = false },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Back to Details",
+                                            tint = if (isBackFocused) palette.onAccent else Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
 
-                        // Season Selector Pills
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(detail.seasons, key = { it.seasonNumber }) { season ->
-                                val isSelected = season.seasonNumber == state.selectedSeason
-                                var isFocused by remember { mutableStateOf(false) }
+                                    Column {
+                                        Text(
+                                            text = item.title,
+                                            color = Color(0xFF9CA3AF),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = "Seasons & Episodes",
+                                            color = Color.White,
+                                            fontSize = 24.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
 
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            when {
-                                                isFocused -> palette.accent
-                                                isSelected -> palette.accentDim
-                                                else -> palette.railSurface
+                                Spacer(modifier = Modifier.height(18.dp))
+
+                                // Season Selector Pills
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(detail.seasons, key = { it.seasonNumber }) { season ->
+                                        val isSelected = season.seasonNumber == state.selectedSeason
+                                        var isFocused by remember { mutableStateOf(false) }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(
+                                                    when {
+                                                        isFocused -> palette.accent
+                                                        isSelected -> palette.accentDim
+                                                        else -> palette.railSurface
+                                                    }
+                                                )
+                                                .border(
+                                                    width = if (isFocused) 2.dp else 1.dp,
+                                                    color = when {
+                                                        isFocused -> Color.White
+                                                        isSelected -> palette.accent
+                                                        else -> Color.White.copy(alpha = 0.12f)
+                                                    },
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
+                                                .clickable { viewModel.selectSeason(season.seasonNumber) }
+                                                .padding(horizontal = 18.dp, vertical = 10.dp)
+                                        ) {
+                                            Text(
+                                                text = "Season ${season.seasonNumber}",
+                                                color = when {
+                                                    isFocused -> palette.onAccent
+                                                    isSelected -> palette.accent
+                                                    else -> Color.White
+                                                },
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(18.dp))
+
+                                // Vertical Episode Rows filling the page
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(bottom = 36.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    itemsIndexed(episodes, key = { _, ep -> "ep_${ep.id}" }) { index, episode ->
+                                        val isResumeEp = state.resumePositionMs > 5000L &&
+                                            state.resumeSeason == episode.seasonNumber &&
+                                            state.resumeEpisode == episode.episodeNumber
+                                        VerticalEpisodeRow(
+                                            episode = episode,
+                                            isResumeEpisode = isResumeEp,
+                                            modifier = if (index == 0) Modifier.focusRequester(episodesFocusRequester) else Modifier,
+                                            onClick = {
+                                                onPlayClick(
+                                                    item.tmdbId,
+                                                    "tv",
+                                                    episode.seasonNumber,
+                                                    episode.episodeNumber
+                                                )
                                             }
                                         )
-                                        .border(
-                                            width = if (isFocused) 2.dp else 1.dp,
-                                            color = when {
-                                                isFocused -> Color.White
-                                                isSelected -> palette.accent
-                                                else -> Color.White.copy(alpha = 0.12f)
-                                            },
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
-                                        .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
-                                        .clickable { viewModel.selectSeason(season.seasonNumber) }
-                                        .padding(horizontal = 18.dp, vertical = 10.dp)
-                                ) {
-                                    Text(
-                                        text = "Season ${season.seasonNumber}",
-                                        color = when {
-                                            isFocused -> palette.onAccent
-                                            isSelected -> palette.accent
-                                            else -> Color.White
-                                        },
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    }
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(18.dp))
-
-                        // Vertical Episode Rows filling the page
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 36.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            itemsIndexed(episodes, key = { _, ep -> "ep_${ep.id}" }) { index, episode ->
-                                val isResumeEp = state.resumePositionMs > 5000L &&
-                                    state.resumeSeason == episode.seasonNumber &&
-                                    state.resumeEpisode == episode.episodeNumber
-                                VerticalEpisodeRow(
-                                    episode = episode,
-                                    isResumeEpisode = isResumeEp,
-                                    modifier = if (index == 0) Modifier.focusRequester(episodesFocusRequester) else Modifier,
-                                    onClick = {
-                                        onPlayClick(
-                                            item.tmdbId,
-                                            "tv",
-                                            episode.seasonNumber,
-                                            episode.episodeNumber
-                                        )
-                                    }
-                                )
+                        DetailPage.SIMILAR -> {
+                            // Dedicated Full-Screen "More Like This" Page (separate from Hero & Play controls)
+                            LaunchedEffect(Unit) {
+                                delay(90L)
+                                runCatching { similarFirstFocusRequester.requestFocus() }
                             }
-                        }
-                    }
-                } else {
-                    // 100% Full-Screen Reference Image 3 Details View (No seasons peeking below!)
-                    LaunchedEffect(Unit) {
-                        try {
-                            playButtonFocusRequester.requestFocus()
-                        } catch (_: Exception) {}
-                    }
 
-                    val backdropUrl = remember(item.backdropPath, item.posterPath) {
-                        val raw = item.backdropPath ?: item.posterPath
-                        when {
-                            raw != null && raw.contains("/original/") -> raw.replace("/original/", "/w1280/")
-                            raw != null && raw.contains("/w500/") -> raw.replace("/w500/", "/w1280/")
-                            raw != null && raw.contains("/w342/") -> raw.replace("/w342/", "/w1280/")
-                            else -> raw
-                        }
-                    }
-                    val backdropRequest = remember(backdropUrl, context) {
-                        ImageRequest.Builder(context)
-                            .data(backdropUrl)
-                            .size(1280, 720)
-                            .bitmapConfig(Bitmap.Config.ARGB_8888)
-                            .allowRgb565(false)
-                            .crossfade(false)
-                            .build()
-                    }
-
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        AsyncImage(
-                            model = backdropRequest,
-                            contentDescription = item.title,
-                            modifier = Modifier.fillMaxSize(),
-                            alignment = Alignment.CenterEnd,
-                            contentScale = ContentScale.Crop
-                        )
-
-                        // Left-to-right obsidian fade
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.horizontalGradient(
-                                        0.0f to palette.railSurface,
-                                        0.30f to palette.railSurface.copy(alpha = 0.94f),
-                                        0.55f to palette.railSurface.copy(alpha = 0.45f),
-                                        1.0f to Color.Transparent
-                                    )
-                                )
-                        )
-
-                        // Bottom obsidian fade into metadata bar
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        0.0f to Color.Transparent,
-                                        0.58f to Color.Transparent,
-                                        0.86f to palette.railSurface.copy(alpha = 0.88f),
-                                        1.0f to palette.footerSurface
-                                    )
-                                )
-                        )
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(top = 28.dp),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            LazyColumn(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .focusGroup(),
-                                contentPadding = PaddingValues(bottom = 0.dp)
+                                    .background(palette.appBackground)
+                                    .padding(horizontal = 36.dp, vertical = 26.dp)
                             ) {
-                                item(key = "detail_hero") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    var isBackFocused by remember { mutableStateOf(false) }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isBackFocused) palette.accent else palette.railSurface
+                                            )
+                                            .border(
+                                                width = 1.5.dp,
+                                                color = if (isBackFocused) palette.accent else Color.White.copy(alpha = 0.85f),
+                                                shape = CircleShape
+                                            )
+                                            .focusProperties { canFocus = false }
+                                            .onFocusChanged { isBackFocused = it.isFocused || it.hasFocus }
+                                            .clickable {
+                                                returnFocusToAddToList = true
+                                                showSimilarPage = false
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Back to Details",
+                                            tint = if (isBackFocused) palette.onAccent else Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+
+                                    Column {
+                                        Text(
+                                            text = "Related to ${item.title}",
+                                            color = Color(0xFF9CA3AF),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "More Like This",
+                                            color = Color.White,
+                                            fontSize = 24.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(18.dp))
+
+                                val gridColumns = 5
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(gridColumns),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .focusGroup(),
+                                    contentPadding = PaddingValues(
+                                        start = 6.dp,
+                                        end = 6.dp,
+                                        top = 8.dp,
+                                        bottom = 36.dp
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                                ) {
+                                    gridItemsIndexed(
+                                        detail.similar,
+                                        key = { _, sim -> "sim_${sim.mediaType}_${sim.tmdbId}" }
+                                    ) { idx, simItem ->
+                                        val isTopRow = idx < gridColumns
+                                        MovieCard(
+                                            mediaItem = simItem,
+                                            onClick = { onSimilarClick(simItem) },
+                                            modifier = Modifier
+                                                .then(
+                                                    if (idx == 0) Modifier.focusRequester(similarFirstFocusRequester)
+                                                    else Modifier
+                                                )
+                                                .then(
+                                                    if (isTopRow) {
+                                                        Modifier.onPreviewKeyEvent { event ->
+                                                            if (event.type == KeyEventType.KeyDown &&
+                                                                event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP
+                                                            ) {
+                                                                returnFocusToAddToList = true
+                                                                showSimilarPage = false
+                                                                true
+                                                            } else {
+                                                                false
+                                                            }
+                                                        }
+                                                    } else Modifier
+                                                )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        DetailPage.HERO -> {
+                            // 100% Full-Screen Details View (No seasons or similar titles peeking below!)
+                            LaunchedEffect(tmdbId) {
+                                delay(60L)
+                                val target = if (returnFocusToAddToList) addToListFocusRequester else playButtonFocusRequester
+                                runCatching { target.requestFocus() }
+                                returnFocusToAddToList = false
+                            }
+
+                            val backdropUrl = remember(item.backdropPath, item.posterPath) {
+                                val raw = item.backdropPath ?: item.posterPath
+                                when {
+                                    raw != null && raw.contains("/original/") -> raw.replace("/original/", "/w1280/")
+                                    raw != null && raw.contains("/w500/") -> raw.replace("/w500/", "/w1280/")
+                                    raw != null && raw.contains("/w342/") -> raw.replace("/w342/", "/w1280/")
+                                    else -> raw
+                                }
+                            }
+                            val backdropRequest = remember(backdropUrl, context) {
+                                ImageRequest.Builder(context)
+                                    .data(backdropUrl)
+                                    .size(1280, 720)
+                                    .bitmapConfig(Bitmap.Config.ARGB_8888)
+                                    .allowRgb565(false)
+                                    .crossfade(false)
+                                    .build()
+                            }
+
+                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                val isCompact = maxHeight < 600.dp
+                                val topPad = if (isCompact) 18.dp else 28.dp
+                                val logoHeight = if (isCompact) 50.dp else 64.dp
+                                val actionBtnHeight = if (isCompact) 38.dp else 44.dp
+                                val actionBtnSpacing = if (isCompact) 5.dp else 8.dp
+                                val overviewMaxLines = if (isCompact) 2 else 3
+                                val footerVertPad = if (isCompact) 12.dp else 18.dp
+
+                                AsyncImage(
+                                    model = backdropRequest,
+                                    contentDescription = item.title,
+                                    modifier = Modifier.fillMaxSize(),
+                                    alignment = Alignment.CenterEnd,
+                                    contentScale = ContentScale.Crop
+                                )
+
+                                // Left-to-right obsidian fade
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                0.0f to palette.railSurface,
+                                                0.30f to palette.railSurface.copy(alpha = 0.94f),
+                                                0.55f to palette.railSurface.copy(alpha = 0.45f),
+                                                1.0f to Color.Transparent
+                                            )
+                                        )
+                                )
+
+                                // Bottom obsidian fade into metadata bar
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                0.0f to Color.Transparent,
+                                                0.58f to Color.Transparent,
+                                                0.86f to palette.railSurface.copy(alpha = 0.88f),
+                                                1.0f to palette.footerSurface
+                                            )
+                                        )
+                                )
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(top = topPad)
+                                        .focusGroup(),
+                                    verticalArrangement = Arrangement.SpaceBetween
+                                ) {
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -391,7 +557,7 @@ fun MediaDetailScreen(
                                             var isBackFocused by remember { mutableStateOf(false) }
                                             Box(
                                                 modifier = Modifier
-                                                    .size(44.dp)
+                                                    .size(if (isCompact) 40.dp else 44.dp)
                                                     .clip(CircleShape)
                                                     .background(
                                                         if (isBackFocused) palette.accent
@@ -410,7 +576,7 @@ fun MediaDetailScreen(
                                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                                     contentDescription = "Back",
                                                     tint = if (isBackFocused) palette.onAccent else Color.White,
-                                                    modifier = Modifier.size(22.dp)
+                                                    modifier = Modifier.size(if (isCompact) 20.dp else 22.dp)
                                                 )
                                             }
 
@@ -421,14 +587,14 @@ fun MediaDetailScreen(
                                                     contentScale = ContentScale.Fit,
                                                     alignment = Alignment.CenterStart,
                                                     modifier = Modifier
-                                                        .height(64.dp)
+                                                        .height(logoHeight)
                                                         .widthIn(max = 380.dp)
                                                 )
                                             } else {
                                                 Text(
                                                     text = item.title,
                                                     color = Color.White,
-                                                    fontSize = 32.sp,
+                                                    fontSize = if (isCompact) 28.sp else 32.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
@@ -436,7 +602,7 @@ fun MediaDetailScreen(
                                             }
                                         }
 
-                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Spacer(modifier = Modifier.height(if (isCompact) 6.dp else 10.dp))
 
                                         // Metadata Row: HD • ★ 8.6 • 45m • 2023 • Genres
                                         Row(
@@ -494,7 +660,7 @@ fun MediaDetailScreen(
                                         }
 
                                         if (detail.watchProviders.isNotEmpty()) {
-                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Spacer(modifier = Modifier.height(if (isCompact) 6.dp else 10.dp))
                                             Row(
                                                 modifier = Modifier.padding(start = 60.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -531,13 +697,13 @@ fun MediaDetailScreen(
                                         }
 
                                         if (item.overview.isNotBlank()) {
-                                            Spacer(modifier = Modifier.height(14.dp))
+                                            Spacer(modifier = Modifier.height(if (isCompact) 8.dp else 14.dp))
                                             Text(
                                                 text = item.overview,
                                                 color = Color(0xFFD1D5DB),
-                                                fontSize = 14.sp,
-                                                lineHeight = 20.sp,
-                                                maxLines = 3,
+                                                fontSize = if (isCompact) 13.sp else 14.sp,
+                                                lineHeight = if (isCompact) 18.sp else 20.sp,
+                                                maxLines = overviewMaxLines,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier
                                                     .padding(start = 60.dp)
@@ -545,14 +711,14 @@ fun MediaDetailScreen(
                                             )
                                         }
 
-                                        Spacer(modifier = Modifier.height(22.dp))
+                                        Spacer(modifier = Modifier.height(if (isCompact) 12.dp else 22.dp))
 
                                         // Vertical Left Action Stack
                                         Column(
                                             modifier = Modifier
                                                 .padding(start = 60.dp)
                                                 .width(240.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            verticalArrangement = Arrangement.spacedBy(actionBtnSpacing)
                                         ) {
                                             val firstEp = episodes.firstOrNull()?.episodeNumber ?: 1
                                             val hasResume = state.resumePositionMs > 5000L
@@ -571,6 +737,7 @@ fun MediaDetailScreen(
                                                 } else {
                                                     "Play now"
                                                 },
+                                                rowHeight = actionBtnHeight,
                                                 modifier = Modifier.focusRequester(playButtonFocusRequester),
                                                 onClick = {
                                                     onPlayClick(
@@ -586,6 +753,7 @@ fun MediaDetailScreen(
                                                 DetailActionRow(
                                                     icon = Icons.Filled.Replay,
                                                     label = "Start from beginning",
+                                                    rowHeight = actionBtnHeight,
                                                     onClick = {
                                                         viewModel.clearResume(targetSeason, targetEpisode)
                                                         onPlayClick(
@@ -600,6 +768,7 @@ fun MediaDetailScreen(
                                                 DetailActionRow(
                                                     icon = Icons.Filled.Close,
                                                     label = "Clear resume",
+                                                    rowHeight = actionBtnHeight,
                                                     onClick = { viewModel.clearResume(targetSeason, targetEpisode) }
                                                 )
                                             }
@@ -608,6 +777,7 @@ fun MediaDetailScreen(
                                                 DetailActionRow(
                                                     icon = Icons.Filled.Layers,
                                                     label = "Seasons (${detail.seasons.size})",
+                                                    rowHeight = actionBtnHeight,
                                                     onClick = { showSeasonsPage = true }
                                                 )
                                             }
@@ -616,6 +786,7 @@ fun MediaDetailScreen(
                                                 DetailActionRow(
                                                     icon = Icons.Filled.SmartDisplay,
                                                     label = "Watch trailer",
+                                                    rowHeight = actionBtnHeight,
                                                     onClick = {
                                                         runCatching {
                                                             val ytIntent = Intent(
@@ -631,21 +802,55 @@ fun MediaDetailScreen(
                                             DetailActionRow(
                                                 icon = if (state.isFavorite) Icons.Filled.Check else Icons.Filled.Add,
                                                 label = if (state.isFavorite) "In my list" else "Add to my list",
+                                                rowHeight = actionBtnHeight,
+                                                modifier = Modifier
+                                                    .focusRequester(addToListFocusRequester)
+                                                    .onPreviewKeyEvent { event ->
+                                                        if (detail.similar.isNotEmpty() &&
+                                                            event.type == KeyEventType.KeyDown &&
+                                                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                                                        ) {
+                                                            showSimilarPage = true
+                                                            true
+                                                        } else {
+                                                            false
+                                                        }
+                                                    },
                                                 onClick = { viewModel.toggleFavorite() }
                                             )
+
+                                            if (detail.similar.isNotEmpty()) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .focusProperties { canFocus = false }
+                                                        .clickable { showSimilarPage = true }
+                                                        .padding(start = 14.dp, top = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.KeyboardArrowDown,
+                                                        contentDescription = null,
+                                                        tint = Color.White.copy(alpha = 0.55f),
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Text(
+                                                        text = "Press down for similar",
+                                                        color = Color.White.copy(alpha = 0.55f),
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                }
+                                            }
                                         }
-
-                                        Spacer(modifier = Modifier.height(24.dp))
                                     }
-                                }
 
-                                // Bottom Metadata Strip (Cast | Director | Genre | Production)
-                                item(key = "detail_metadata") {
+                                    // Bottom Metadata Strip (Cast | Director | Genre | Production)
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .background(palette.footerSurface)
-                                            .padding(horizontal = 36.dp, vertical = 18.dp),
+                                            .padding(horizontal = 36.dp, vertical = footerVertPad),
                                         horizontalArrangement = Arrangement.spacedBy(24.dp)
                                     ) {
                                         MetadataColumn(
@@ -670,47 +875,6 @@ fun MediaDetailScreen(
                                         )
                                     }
                                 }
-
-                                // More Like This Carousel (wires up already-fetched recommendations!)
-                                if (detail.similar.isNotEmpty()) {
-                                    item(key = "detail_similar") {
-                                        val simFallback = remember(tmdbId) { FocusRequester() }
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .background(palette.appBackground)
-                                                .padding(horizontal = 36.dp, vertical = 22.dp)
-                                                .focusGroup()
-                                        ) {
-                                            Text(
-                                                text = "More Like This",
-                                                color = Color.White,
-                                                fontSize = 18.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(bottom = 12.dp)
-                                            )
-                                            LazyRow(
-                                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .focusGroup()
-                                                    .focusRestorer { simFallback }
-                                            ) {
-                                                itemsIndexed(
-                                                    detail.similar,
-                                                    key = { _, sim -> "sim_${sim.mediaType}_${sim.tmdbId}" }
-                                                ) { idx, simItem ->
-                                                    MovieCard(
-                                                        mediaItem = simItem,
-                                                        onClick = { onSimilarClick(simItem) },
-                                                        modifier = if (idx == 0) Modifier.focusRequester(simFallback) else Modifier
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -726,7 +890,8 @@ private fun DetailActionRow(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    rowHeight: Dp = 44.dp
 ) {
     val palette = LocalAccentPalette.current
     var isFocused by remember { mutableStateOf(false) }
@@ -734,7 +899,7 @@ private fun DetailActionRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(rowHeight)
             .clip(RoundedCornerShape(4.dp))
             .background(
                 if (isFocused) Color(0xFFE5E7EB) else Color.Transparent
