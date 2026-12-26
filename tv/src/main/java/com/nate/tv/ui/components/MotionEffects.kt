@@ -43,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -190,7 +192,9 @@ fun GlidingFilterTabs(
     options: List<String>,
     selectedOption: String,
     onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    firstTabFocusRequester: FocusRequester? = null,
+    onOpenRail: (() -> Unit)? = null
 ) {
     val palette = LocalAccentPalette.current
     val density = LocalDensity.current
@@ -240,7 +244,7 @@ fun GlidingFilterTabs(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            options.forEach { option ->
+            options.forEachIndexed { index, option ->
                 val isSelected = option == selectedOption
                 var isFocused by remember { mutableStateOf(false) }
                 val textColor by animateColorAsState(
@@ -255,6 +259,14 @@ fun GlidingFilterTabs(
 
                 Box(
                     modifier = Modifier
+                        .then(
+                            if (index == 0 && firstTabFocusRequester != null) {
+                                Modifier.focusRequester(firstTabFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .openRailOnLeftEdge(isLeftEdge = index == 0, onOpenRail = onOpenRail)
                         .onGloballyPositioned { coords ->
                             itemOffsets[option] = coords.positionInParent().x
                             itemWidths[option] = coords.size.width

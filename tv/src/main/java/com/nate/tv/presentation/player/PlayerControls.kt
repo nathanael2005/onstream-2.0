@@ -28,6 +28,13 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import com.nate.core.data.player.SubtitleParser
+import com.nate.core.data.player.ThumbnailCue
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -82,7 +89,10 @@ fun PlayerControls(
     onScrubBy: (deltaMs: Long) -> Unit,
     onInteraction: () -> Unit,
     controlsFocusRequester: FocusRequester,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    qualityBadge: String? = null,
+    serverBadge: String? = null,
+    thumbnailCues: List<ThumbnailCue> = emptyList()
 ) {
     val palette = LocalAccentPalette.current
 
@@ -218,6 +228,27 @@ fun PlayerControls(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val infoPills = listOfNotNull(
+                            qualityBadge?.takeIf { it.isNotBlank() },
+                            serverBadge?.takeIf { it.isNotBlank() },
+                            if (durationMs > positionMs && durationMs > 0L) {
+                                val endsAt = remember(durationMs - positionMs) {
+                                    val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+                                    fmt.format(Date(System.currentTimeMillis() + (durationMs - positionMs)))
+                                }
+                                "Ends at $endsAt"
+                            } else null
+                        )
+                        if (infoPills.isNotEmpty()) {
+                            Text(
+                                text = infoPills.joinToString("  •  "),
+                                color = palette.accent.copy(alpha = 0.90f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -332,21 +363,46 @@ fun PlayerControls(
                 }
             }
 
-            // Optional Seek Feedback Pill (above bottom bar when scrubbing)
+            // Optional Seek Feedback Pill + Thumbnail Sprite Preview (above bottom bar when scrubbing)
             if (seekFeedback != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .background(Color.Black.copy(alpha = 0.80f), RoundedCornerShape(8.dp))
-                        .border(1.5.dp, palette.accent, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                val activeThumb = remember(positionMs, thumbnailCues) {
+                    SubtitleParser.findActiveThumbnail(thumbnailCues, positionMs)
+                }
+                Column(
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = seekFeedback,
-                        color = palette.accent,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (activeThumb != null) {
+                        Box(
+                            modifier = Modifier
+                                .width(176.dp)
+                                .height(99.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black)
+                                .border(1.5.dp, palette.accent, RoundedCornerShape(8.dp))
+                        ) {
+                            AsyncImage(
+                                model = activeThumb.imageUrl,
+                                contentDescription = "Seek Preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.80f), RoundedCornerShape(8.dp))
+                            .border(1.5.dp, palette.accent, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 18.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = seekFeedback,
+                            color = palette.accent,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             } else {
                 Spacer(modifier = Modifier.height(1.dp))

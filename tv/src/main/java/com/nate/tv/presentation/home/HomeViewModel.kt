@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nate.core.domain.model.Category
 import com.nate.core.domain.model.MediaItem
+import com.nate.core.domain.model.PlaybackResume
 import com.nate.core.domain.model.WatchHistory
 import com.nate.core.domain.repository.MediaRepository
 import com.nate.core.domain.util.CatalogFilter
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -22,7 +24,8 @@ sealed interface HomeUiState {
     data class Success(
         val categories: List<Category>,
         val trending: List<MediaItem>,
-        val continueWatching: List<WatchHistory> = emptyList()
+        val continueWatching: List<WatchHistory> = emptyList(),
+        val resumeMap: Map<String, PlaybackResume> = emptyMap()
     ) : HomeUiState
 }
 
@@ -35,6 +38,7 @@ class HomeViewModel @Inject constructor(
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     private var latestHistory: List<WatchHistory> = emptyList()
+    private var latestResumeMap: Map<String, PlaybackResume> = emptyMap()
 
     init {
         observeWatchHistory()
@@ -43,11 +47,24 @@ class HomeViewModel @Inject constructor(
 
     private fun observeWatchHistory() {
         viewModelScope.launch {
-            repository.getWatchHistory().collectLatest { history ->
-                latestHistory = history.filter { !it.isFinished }.take(15)
+            combine(
+                repository.getWatchHistory(),
+                repository.getAllPlaybackResumes()
+            ) { history, resumes ->
+                val activeHistory = history.filter { !it.isFinished }.take(15)
+                val map = resumes
+                    .groupBy { it.tmdbId }
+                    .mapValues { (_, list) -> list.maxBy { it.updatedAt } }
+                activeHistory to map
+            }.collectLatest { (activeHistory, map) ->
+                latestHistory = activeHistory
+                latestResumeMap = map
                 val current = _uiState.value
                 if (current is HomeUiState.Success) {
-                    _uiState.value = current.copy(continueWatching = latestHistory)
+                    _uiState.value = current.copy(
+                        continueWatching = activeHistory,
+                        resumeMap = map
+                    )
                 }
             }
         }
@@ -57,13 +74,10 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = HomeUiState.Loading
             try {
-                val categoriesDeferred = async { repository.getCategories() }
-                val trendingDeferred = async { repository.getTrending(1) }
+                // getCategories() populates the trending cache first so zero duplicate trending calls happen!
+                val rawCategories = repository.getCategories()
+                val rawTrending = CatalogFilter.filterHdQuality(repository.getTrending(1))
 
-                val rawCategories = categoriesDeferred.await()
-                val rawTrending = CatalogFilter.filterHdQuality(trendingDeferred.await())
-
-                // Restructure Home rows: New HD Releases (newest first) -> Trending Movies -> Popular TV -> Top Rated
                 val allFilteredItems = rawCategories.flatMap { it.items } + rawTrending
                 val newHdMovies = CatalogFilter.sortNewestFirst(
                     CatalogFilter.filterHdQuality(
@@ -86,12 +100,22 @@ class HomeViewModel @Inject constructor(
                 _uiState.value = HomeUiState.Success(
                     categories = curatedCategories,
                     trending = rawTrending,
-                    continueWatching = latestHistory
+                    continueWatching = latestHistory,
+                    resumeMap = latestResumeMap
                 )
             } catch (e: Exception) {
                 _uiState.value = HomeUiState.Error(
                     message = e.localizedMessage ?: "Unknown network failure"
                 )
+            }
+        }
+    }
+
+    fun removeFromContinueWatching(tmdbId: String) {
+        viewModelScope.launch {
+            runCatching {
+                repository.deleteWatchHistory(tmdbId)
+                repository.deleteAllPlaybackResumesForMedia(tmdbId)
             }
         }
     }

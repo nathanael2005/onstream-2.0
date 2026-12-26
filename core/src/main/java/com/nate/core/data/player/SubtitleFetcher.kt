@@ -9,14 +9,16 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.nio.charset.Charset
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
 /**
  * Non-blocking external subtitle auto-downloader.
- * Uses free, no-key subtitle providers (OpenSubtitles v3 Stremio addon + OpenSubtitles REST fallback)
- * resolved via TMDB -> IMDb external_ids so it works consistently for ALL movies and TV series
- * without ever blocking or interfering with video stream resolution.
+ * - Accepts optional [imdbIdHint] to skip the redundant TMDB external_ids HTTP RTT.
+ * - Shares an injected OkHttpClient pool when provided via [attachSharedClient].
+ * - Auto-detects UTF-8 vs Windows-1252/Latin1 encoding and caches downloaded SRT/VTT text.
  */
 object SubtitleFetcher {
 
@@ -25,13 +27,29 @@ object SubtitleFetcher {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     private const val OPENSUB_UA = "TemporaryUserAgent"
 
-    private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+    @Volatile
+    private var sharedClient: OkHttpClient? = null
+
+    private val textCache = ConcurrentHashMap<String, String>()
+    private val listCache = ConcurrentHashMap<String, List<SubtitleLink>>()
+
+    fun attachSharedClient(client: OkHttpClient) {
+        sharedClient = client.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
+
+    private val fallbackClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    private fun http(): OkHttpClient = sharedClient ?: fallbackClient
 
     private val LANGUAGE_NAMES = mapOf(
         "en" to "English",
@@ -81,31 +99,38 @@ object SubtitleFetcher {
         tmdbId: String,
         isTv: Boolean,
         season: Int? = null,
-        episode: Int? = null
+        episode: Int? = null,
+        imdbIdHint: String? = null
     ): List<SubtitleLink> = withContext(Dispatchers.IO) {
         if (tmdbId.isBlank()) return@withContext emptyList()
 
         val s = season ?: 1
         val ep = episode ?: 1
+        val cacheKey = "${if (isTv) "tv" else "m"}_${tmdbId}_${s}_${ep}"
+        listCache[cacheKey]?.let { return@withContext it }
 
-        // 1. Resolve IMDb ID via TMDB external_ids (required by OpenSubtitles)
-        val imdbId = resolveImdbId(tmdbId, isTv)
+        // 1. Reuse IMDb ID from MediaDetail whenever available (saves 1 full HTTP round-trip!)
+        val imdbId = imdbIdHint?.takeIf { it.startsWith("tt") } ?: resolveImdbId(tmdbId, isTv)
         if (imdbId.isNullOrBlank()) {
             AppLogger.w("SUBTITLES", "No IMDb ID found for tmdbId=$tmdbId (isTv=$isTv)")
             return@withContext emptyList()
         }
 
-        // 2. Primary: OpenSubtitles v3 Stremio addon (no API key, returns clean UTF-8 SRT URLs)
+        // 2. Primary: OpenSubtitles v3 Stremio addon
         val stremioSubs = fetchFromOpenSubtitlesV3(imdbId, isTv, s, ep)
         if (stremioSubs.isNotEmpty()) {
             AppLogger.i("SUBTITLES", "Auto-fetched ${stremioSubs.size} subtitle track(s) from OpenSubtitles v3 for $imdbId")
+            if (listCache.size > 30) listCache.clear()
+            listCache[cacheKey] = stremioSubs
             return@withContext stremioSubs
         }
 
-        // 3. Fallback: OpenSubtitles legacy REST endpoint (no API key)
+        // 3. Fallback: OpenSubtitles legacy REST endpoint
         val restSubs = fetchFromOpenSubtitlesRest(imdbId, isTv, s, ep)
         if (restSubs.isNotEmpty()) {
             AppLogger.i("SUBTITLES", "Auto-fetched ${restSubs.size} subtitle track(s) from OpenSubtitles REST for $imdbId")
+            if (listCache.size > 30) listCache.clear()
+            listCache[cacheKey] = restSubs
             return@withContext restSubs
         }
 
@@ -123,7 +148,7 @@ object SubtitleFetcher {
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/json")
                 .build()
-            client.newCall(req).execute().use { resp ->
+            http().newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     AppLogger.w("SUBTITLES", "TMDB external_ids HTTP ${resp.code} for $mediaSegment/$tmdbId")
                     return null
@@ -157,7 +182,7 @@ object SubtitleFetcher {
                 .header("Accept", "application/json")
                 .build()
 
-            client.newCall(req).execute().use { resp ->
+            http().newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     AppLogger.w("SUBTITLES", "OpenSubtitles v3 HTTP ${resp.code} for $imdbId")
                     return emptyList()
@@ -196,12 +221,10 @@ object SubtitleFetcher {
                     )
                 }
 
-                // Prioritize English first, then preserve order per language (most popular first)
                 val sorted = results.sortedWith(
                     compareByDescending<SubtitleLink> { it.lang == "en" }
                         .thenBy { it.lang }
                 )
-                // Keep up to 8 English tracks + up to 24 total so users can switch out-of-sync files
                 val english = sorted.filter { it.lang == "en" }.take(8)
                 val others = sorted.filter { it.lang != "en" }.take(16)
                 english + others
@@ -234,7 +257,7 @@ object SubtitleFetcher {
                 .header("Accept", "application/json")
                 .build()
 
-            client.newCall(req).execute().use { resp ->
+            http().newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     AppLogger.w("SUBTITLES", "OpenSubtitles REST HTTP ${resp.code} for $imdbId")
                     return emptyList()
@@ -301,6 +324,7 @@ object SubtitleFetcher {
 
     suspend fun downloadSubtitleText(url: String): String? = withContext(Dispatchers.IO) {
         if (!url.startsWith("http")) return@withContext null
+        textCache[url]?.let { return@withContext it }
         try {
             val ua = if (url.contains("opensubtitles.org")) OPENSUB_UA else USER_AGENT
             val req = Request.Builder()
@@ -308,7 +332,7 @@ object SubtitleFetcher {
                 .header("User-Agent", ua)
                 .build()
 
-            client.newCall(req).execute().use { resp ->
+            http().newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     AppLogger.w("SUBTITLES", "Subtitle download HTTP ${resp.code} for $url")
                     return@withContext null
@@ -316,18 +340,40 @@ object SubtitleFetcher {
                 val bytes = resp.body?.bytes() ?: return@withContext null
                 if (bytes.isEmpty()) return@withContext null
 
-                // Transparently decompress gzipped SRT files (OpenSubtitles REST .gz links)
                 val isGzip = bytes.size >= 2 && bytes[0] == 0x1F.toByte() && bytes[1] == 0x8B.toByte()
                 val textBytes = if (isGzip) {
                     GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
                 } else {
                     bytes
                 }
-                textBytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+                val decoded = decodeSmartCharset(textBytes).removePrefix("\uFEFF")
+                if (textCache.size > 16) textCache.clear()
+                textCache[url] = decoded
+                decoded
             }
         } catch (e: Exception) {
             AppLogger.w("SUBTITLES", "Failed to download subtitle file: ${e.message}")
             null
+        }
+    }
+
+    private fun decodeSmartCharset(bytes: ByteArray): String {
+        // Respect UTF-16 BOMs if present
+        if (bytes.size >= 2) {
+            if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+                return String(bytes, Charsets.UTF_16LE)
+            }
+            if (bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+                return String(bytes, Charsets.UTF_16BE)
+            }
+        }
+        val utf8 = String(bytes, Charsets.UTF_8)
+        // If replacement chars appear heavily, fall back to Windows-1252 (fixes garbled legacy SRTs)
+        val replacementCount = utf8.count { it == '\uFFFD' }
+        return if (replacementCount > 2) {
+            runCatching { String(bytes, Charset.forName("windows-1252")) }.getOrDefault(utf8)
+        } else {
+            utf8
         }
     }
 }

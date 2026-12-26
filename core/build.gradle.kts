@@ -57,6 +57,7 @@ dependencies {
     implementation("com.squareup.retrofit2:retrofit:2.9.0")
     implementation("com.squareup.retrofit2:converter-gson:2.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
     implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
 
     // Dagger Hilt
@@ -69,8 +70,11 @@ dependencies {
     // Coil (Image Caching Configuration)
     implementation("io.coil-kt:coil-compose:2.6.0")
 
-    // Media3 (ExoPlayer & MediaSession infrastructure)
+    // Media3 (ExoPlayer, HLS, Cache & MediaSession infrastructure)
     implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
+    implementation("androidx.media3:media3-database:1.4.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.4.1")
     implementation("androidx.media3:media3-session:1.4.1")
     implementation("androidx.media3:media3-common:1.4.1")
 

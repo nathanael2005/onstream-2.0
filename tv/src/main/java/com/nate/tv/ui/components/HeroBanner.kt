@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -51,7 +51,9 @@ fun HeroBanner(
     onPlayClick: (MediaItem) -> Unit,
     onDetailsClick: (MediaItem) -> Unit,
     modifier: Modifier = Modifier,
-    playFocusRequester: FocusRequester? = null
+    playFocusRequester: FocusRequester? = null,
+    onOpenRail: (() -> Unit)? = null,
+    logoUrl: String? = null
 ) {
     if (mediaItem == null) return
 
@@ -84,16 +86,37 @@ fun HeroBanner(
             .clip(RoundedCornerShape(14.dp))
             .background(palette.railSurface)
     ) {
+        // Crossfade ONLY backdrop visuals (never destroy focused action buttons!)
+        Crossfade(
+            targetState = imageRequest,
+            animationSpec = tween(durationMillis = 280),
+            label = "HeroBackdropFade"
+        ) { req ->
+            AsyncImage(
+                model = req,
+                contentDescription = mediaItem.title,
+                modifier = Modifier.fillMaxSize(),
+                alignment = Alignment.CenterEnd,
+                contentScale = ContentScale.Crop
+            )
+        }
 
-        AsyncImage(
-            model = imageRequest,
-            contentDescription = mediaItem.title,
-            modifier = Modifier.fillMaxSize(),
-            alignment = Alignment.CenterEnd,
-            contentScale = ContentScale.Crop
+        // Subtle accent ambient radial glow (zero blur shader -> fast on PowerVR)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            palette.accent.copy(alpha = 0.14f),
+                            Color.Transparent
+                        ),
+                        radius = 700f
+                    )
+                )
         )
 
-        // Left-to-right + bottom obsidian fade (matches Reference Image 1 & 3)
+        // Left-to-right + bottom obsidian fade
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -121,126 +144,147 @@ fun HeroBanner(
                 )
         )
 
-        Crossfade(
-            targetState = mediaItem,
-            animationSpec = tween(durationMillis = 200),
-            label = "HeroTextFade",
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(start = 28.dp, bottom = 22.dp, end = 240.dp)
-        ) { item ->
-            Column {
-                Text(
-                    text = item.title,
-                    color = Color.White,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Black,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
+        ) {
+            // Crossfade ONLY metadata & title — Play / Details buttons stay stably mounted!
+            Crossfade(
+                targetState = mediaItem,
+                animationSpec = tween(durationMillis = 200),
+                label = "HeroTextFade"
+            ) { item ->
+                Column {
+                    if (!logoUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = logoUrl,
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Fit,
+                            alignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .height(62.dp)
+                                .widthIn(max = 320.dp)
+                        )
+                    } else {
                         Text(
-                            text = "HD",
+                            text = item.title,
                             color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    if (item.rating > 0.0) {
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "HD",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        if (item.rating > 0.0) {
+                            Text(
+                                text = "★ ${String.format("%.1f", item.rating)}",
+                                color = palette.accent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        if (item.releaseYear.isNotEmpty()) {
+                            Text(
+                                text = "•  ${item.releaseYear}",
+                                color = Color(0xFFD1D5DB),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
                         Text(
-                            text = "★ ${String.format("%.1f", item.rating)}",
-                            color = palette.accent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
+                            text = "•  ${if (item.mediaType == "tv") "TV Series" else "Movie"}",
+                            color = Color(0xFF9CA3AF),
+                            fontSize = 13.sp
                         )
                     }
 
-                    if (item.releaseYear.isNotEmpty()) {
+                    if (item.overview.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "•  ${item.releaseYear}",
+                            text = item.overview,
                             color = Color(0xFFD1D5DB),
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
+                            lineHeight = 18.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+            }
 
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Stable, never-destroyed action buttons so D-pad focus NEVER drops!
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                var isPlayFocused by remember { mutableStateOf(false) }
+                val playMod = if (playFocusRequester != null) {
+                    Modifier.focusRequester(playFocusRequester)
+                } else {
+                    Modifier
+                }
+
+                Button(
+                    onClick = { onPlayClick(mediaItem) },
+                    modifier = playMod
+                        .openRailOnLeftEdge(isLeftEdge = true, onOpenRail = onOpenRail)
+                        .onFocusChanged { isPlayFocused = it.isFocused || it.hasFocus },
+                    colors = ButtonDefaults.colors(
+                        containerColor = palette.accent,
+                        focusedContainerColor = Color.White,
+                        contentColor = palette.onAccent,
+                        focusedContentColor = Color.Black
+                    ),
+                    shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
+                ) {
                     Text(
-                        text = "•  ${if (item.mediaType == "tv") "TV Series" else "Movie"}",
-                        color = Color(0xFF9CA3AF),
-                        fontSize = 13.sp
+                        text = "▶  Play Now",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isPlayFocused) Color.Black else palette.onAccent
                     )
                 }
 
-                if (item.overview.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                var isDetailsFocused by remember { mutableStateOf(false) }
+                Button(
+                    onClick = { onDetailsClick(mediaItem) },
+                    modifier = Modifier.onFocusChanged { isDetailsFocused = it.isFocused || it.hasFocus },
+                    colors = ButtonDefaults.colors(
+                        containerColor = Color.White.copy(alpha = 0.14f),
+                        focusedContainerColor = palette.accent,
+                        contentColor = Color.White,
+                        focusedContentColor = palette.onAccent
+                    ),
+                    shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
+                ) {
                     Text(
-                        text = item.overview,
-                        color = Color(0xFFD1D5DB),
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        text = "Details",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isDetailsFocused) palette.onAccent else Color.White
                     )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    var isPlayFocused by remember { mutableStateOf(false) }
-                    val playMod = if (playFocusRequester != null) {
-                        Modifier.focusRequester(playFocusRequester)
-                    } else Modifier
-
-                    Button(
-                        onClick = { onPlayClick(item) },
-                        modifier = playMod.onFocusChanged { isPlayFocused = it.isFocused || it.hasFocus },
-                        colors = ButtonDefaults.colors(
-                            containerColor = palette.accent,
-                            focusedContainerColor = Color.White,
-                            contentColor = palette.onAccent,
-                            focusedContentColor = Color.Black
-                        ),
-                        shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
-                    ) {
-                        Text(
-                            text = "▶  Play Now",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isPlayFocused) Color.Black else palette.onAccent
-                        )
-                    }
-
-                    var isDetailsFocused by remember { mutableStateOf(false) }
-                    Button(
-                        onClick = { onDetailsClick(item) },
-                        modifier = Modifier.onFocusChanged { isDetailsFocused = it.isFocused || it.hasFocus },
-                        colors = ButtonDefaults.colors(
-                            containerColor = Color.White.copy(alpha = 0.14f),
-                            focusedContainerColor = palette.accent,
-                            contentColor = Color.White,
-                            focusedContentColor = palette.onAccent
-                        ),
-                        shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
-                    ) {
-                        Text(
-                            text = "Details",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isDetailsFocused) palette.onAccent else Color.White
-                        )
-                    }
                 }
             }
         }

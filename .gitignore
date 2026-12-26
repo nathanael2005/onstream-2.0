@@ -22,6 +22,10 @@ core/build/
 *.jks
 *.keystore
 
+# JVM crash / replay logs
+replay_pid*.log
+hs_err_pid*.log
+
 # NDK
 obj/
 

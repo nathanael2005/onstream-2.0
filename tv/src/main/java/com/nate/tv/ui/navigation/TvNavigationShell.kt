@@ -1,11 +1,16 @@
 package com.nate.tv.ui.navigation
 
+import android.view.KeyEvent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,19 +34,25 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +60,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.nate.tv.ui.theme.LocalAccentPalette
+import kotlinx.coroutines.delay
 
 sealed class NavItem(val route: String, val title: String, val icon: ImageVector) {
     data object Search : NavItem("search", "Search", Icons.Outlined.Search)
@@ -61,14 +73,21 @@ sealed class NavItem(val route: String, val title: String, val icon: ImageVector
 }
 
 /**
- * Minimized-while-browsing overlay left navigation rail:
- * - Content always keeps a fixed 72.dp start padding (ZERO layout reflow when rail expands!)
- * - Focusing the rail smoothly overlays the expanded 210.dp sidebar with crisp labels.
+ * Focus-locked overlay left navigation rail for Android TV:
+ * - While [isRailOpen] is false, EVERY rail item has `canFocus = false` so pressing
+ *   DOWN/UP/OK, scrolling LazyLists, or loading screens can NEVER accidentally jump focus to the rail.
+ * - Opens cleanly ONLY when the user explicitly presses DPAD_LEFT on a true left-edge card
+ *   (or clicks/taps the rail with an air-mouse).
+ * - Content always keeps a fixed 72.dp start padding (ZERO layout reflow when rail expands!).
  */
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun TvNavigationShell(
     currentRoute: String,
+    isRailOpen: Boolean,
+    isOffline: Boolean = false,
+    onOpenRail: () -> Unit,
+    onCloseRail: () -> Unit,
     onNavigate: (String) -> Unit,
     drawerFocusRequester: FocusRequester,
     contentFocusRequester: FocusRequester,
@@ -85,39 +104,113 @@ fun TvNavigationShell(
             NavItem.Watchlist
         )
     }
-    var isRailExpanded by remember { mutableStateOf(false) }
+    val allRoutes = remember { primaryItems + NavItem.Settings }
+    val itemRequesters = remember { allRoutes.associate { it.route to FocusRequester() } }
+
+    // Smooth spring width expansion (zero reflow in content pane)
+    val railWidth by animateDpAsState(
+        targetValue = if (isRailOpen) 212.dp else 72.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "rail_width"
+    )
+
+    // Deterministically focus the currently active tab whenever the rail is explicitly opened
+    LaunchedEffect(isRailOpen) {
+        if (isRailOpen) {
+            delay(40L)
+            try {
+                (itemRequesters[currentRoute] ?: drawerFocusRequester).requestFocus()
+            } catch (_: Exception) {
+                try {
+                    drawerFocusRequester.requestFocus()
+                } catch (_: Exception) {}
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.appBackground)
     ) {
-        // 1. Main Content (fixed 72.dp offset -> never re-measures when rail opens!)
+        // 1. Main Content Container — strict focusGroup so spatial focus stays inside content
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(start = 72.dp)
                 .background(palette.appBackground)
+                .focusGroup()
         ) {
             content()
+
+            // Subtle offline connectivity banner (non-focusable so it never steals D-pad focus)
+            AnimatedVisibility(
+                visible = isOffline,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .background(Color(0xE67F1D1D), CircleShape)
+                        .border(1.dp, Color(0xFFF87171), CircleShape)
+                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "Offline — check Wi-Fi connection",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
 
-        // Subtle scrim behind expanded rail
-        if (isRailExpanded) {
+        // Subtle scrim behind expanded rail (clickable for air-mouse / touch)
+        if (isRailOpen) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .background(Color.Black.copy(alpha = 0.50f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onCloseRail
+                    )
             )
         }
 
-        // 2. Overlay Left Navigation Rail (72.dp collapsed -> 212.dp expanded on focus)
+        // 2. Overlay Left Navigation Rail (72.dp collapsed -> 212.dp expanded ONLY when intentionally opened)
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(if (isRailExpanded) 212.dp else 72.dp)
-                .background(palette.railSurface.copy(alpha = if (isRailExpanded) 0.98f else 0.96f))
-                .onFocusChanged { isRailExpanded = it.hasFocus || it.isFocused }
+                .width(railWidth)
+                .background(palette.railSurface.copy(alpha = if (isRailOpen) 0.98f else 0.96f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = !isRailOpen,
+                    onClick = onOpenRail
+                )
+                .focusGroup()
+                .onPreviewKeyEvent { event ->
+                    if (isRailOpen && event.type == KeyEventType.KeyDown) {
+                        when (event.nativeKeyEvent.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                onCloseRail()
+                                true
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                }
                 .padding(vertical = 22.dp),
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.Start
@@ -147,7 +240,7 @@ fun TvNavigationShell(
                 }
 
                 AnimatedVisibility(
-                    visible = isRailExpanded,
+                    visible = isRailOpen,
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -169,15 +262,30 @@ fun TvNavigationShell(
                     .weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)
             ) {
-                primaryItems.forEach { item ->
+                primaryItems.forEachIndexed { idx, item ->
                     val isHome = item == NavItem.Home
+                    val itemReq = itemRequesters.getValue(item.route)
+                    val upReq = if (idx > 0) itemRequesters[primaryItems[idx - 1].route] else null
+                    val downReq = if (idx < primaryItems.lastIndex) {
+                        itemRequesters[primaryItems[idx + 1].route]
+                    } else {
+                        itemRequesters[NavItem.Settings.route]
+                    }
+
                     NavRailRow(
                         item = item,
                         isSelected = currentRoute == item.route,
-                        isRailExpanded = isRailExpanded,
-                        modifier = if (isHome) Modifier.focusRequester(drawerFocusRequester) else Modifier,
+                        isRailExpanded = isRailOpen,
+                        modifier = Modifier
+                            .focusRequester(itemReq)
+                            .then(if (isHome) Modifier.focusRequester(drawerFocusRequester) else Modifier),
+                        upRequester = upReq,
+                        downRequester = downReq,
                         contentFocusRequester = contentFocusRequester,
-                        onClick = { onNavigate(item.route) }
+                        onClick = {
+                            onNavigate(item.route)
+                            onCloseRail()
+                        }
                     )
                 }
             }
@@ -186,14 +294,20 @@ fun TvNavigationShell(
             NavRailRow(
                 item = NavItem.Settings,
                 isSelected = currentRoute == NavItem.Settings.route,
-                isRailExpanded = isRailExpanded,
+                isRailExpanded = isRailOpen,
+                modifier = Modifier.focusRequester(itemRequesters.getValue(NavItem.Settings.route)),
+                upRequester = itemRequesters[primaryItems.last().route],
+                downRequester = null,
                 contentFocusRequester = contentFocusRequester,
-                onClick = { onNavigate(NavItem.Settings.route) }
+                onClick = {
+                    onNavigate(NavItem.Settings.route)
+                    onCloseRail()
+                }
             )
         }
 
         // Subtle divider at collapsed edge
-        if (!isRailExpanded) {
+        if (!isRailOpen) {
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
@@ -211,6 +325,8 @@ private fun NavRailRow(
     item: NavItem,
     isSelected: Boolean,
     isRailExpanded: Boolean,
+    upRequester: FocusRequester?,
+    downRequester: FocusRequester?,
     contentFocusRequester: FocusRequester,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -222,16 +338,24 @@ private fun NavRailRow(
         modifier = modifier
             .fillMaxWidth()
             .height(54.dp)
+            .focusProperties {
+                // Hard lock: rail NEVER steals focus unless explicitly opened!
+                canFocus = isRailExpanded
+                if (isRailExpanded) {
+                    right = contentFocusRequester
+                    if (upRequester != null) up = upRequester
+                    if (downRequester != null) down = downRequester
+                }
+            }
             .background(
                 when {
-                    isFocused -> Color.White.copy(alpha = 0.16f)
+                    isFocused && isRailExpanded -> Color.White.copy(alpha = 0.16f)
                     isSelected -> Color.White.copy(alpha = 0.06f)
                     else -> Color.Transparent
                 }
             )
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
-            .focusProperties { right = contentFocusRequester }
-            .clickable(onClick = onClick),
+            .clickable(enabled = isRailExpanded, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -240,8 +364,8 @@ private fun NavRailRow(
                 .fillMaxHeight()
                 .background(
                     when {
-                        isFocused -> palette.accent
-                        isSelected -> palette.accent.copy(alpha = 0.7f)
+                        isFocused && isRailExpanded -> palette.accent
+                        isSelected -> palette.accent.copy(alpha = 0.78f)
                         else -> Color.Transparent
                     }
                 )
@@ -253,7 +377,7 @@ private fun NavRailRow(
             imageVector = item.icon,
             contentDescription = item.title,
             tint = when {
-                isFocused -> palette.accent
+                isFocused && isRailExpanded -> palette.accent
                 isSelected -> Color.White
                 else -> Color(0xFF9CA3AF)
             },

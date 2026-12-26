@@ -17,10 +17,14 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.nate.core.common.AppLogger
+import com.nate.core.data.player.ProviderHealthTracker
+import com.nate.core.data.player.StreamCache
 import com.nate.core.domain.model.StreamLink
 import com.nate.core.domain.model.SubtitleLink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
@@ -56,9 +60,14 @@ class WebViewStreamExtractor(
     private val isAdvancing = AtomicBoolean(false)
     private val extractionGeneration = AtomicInteger(0)
     private var currentAttemptIndex = 0
+    private var currentCandidateStartMs = 0L
     private var embedSources: List<EmbedCandidate> = emptyList()
     private var timeoutRunnable: Runnable? = null
     private var nativeTapRunnable: Runnable? = null
+    private var ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var previewThumbnailsUrl: String? = null
 
     private val interceptedSubtitles = Collections.synchronizedList(mutableListOf<SubtitleLink>())
     private val interceptedSubtitleUrls = Collections.synchronizedSet(mutableSetOf<String>())
@@ -69,6 +78,16 @@ class WebViewStreamExtractor(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
         private const val CANDIDATE_TIMEOUT_MS = 6_000L
+
+        @Volatile
+        private var sharedBaseClient: OkHttpClient? = null
+
+        fun attachSharedClient(client: OkHttpClient) {
+            sharedBaseClient = client.newBuilder()
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(4, TimeUnit.SECONDS)
+                .build()
+        }
 
         private val VIDSRC_PL_REGEX =
             Regex("/pl[aip]?/[A-Za-z0-9_-]{30,180}(?:/[0-9a-f]{32})?(?:[/?#]|$)", RegexOption.IGNORE_CASE)
@@ -174,14 +193,22 @@ class WebViewStreamExtractor(
         candidates: List<EmbedCandidate>,
         startIndex: Int = 0
     ) {
-        embedSources = candidates
+        val ordered = if (startIndex == 0) {
+            ProviderHealthTracker.rankCandidates(context, candidates) { it.serverId }
+        } else {
+            candidates
+        }
+        embedSources = ordered
         isExtracted.set(false)
         isAdvancing.set(false)
         extractionGeneration.incrementAndGet()
-        currentAttemptIndex = startIndex.coerceIn(0, (candidates.size - 1).coerceAtLeast(0))
+        currentAttemptIndex = startIndex.coerceIn(0, (ordered.size - 1).coerceAtLeast(0))
+        previewThumbnailsUrl = null
         interceptedSubtitles.clear()
         interceptedSubtitleUrls.clear()
         attemptedCandidateUrls.clear()
+        ioScope.cancel()
+        ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         mainHandler.post {
             initHeadlessWebView()
@@ -337,7 +364,23 @@ class WebViewStreamExtractor(
                 handler: SslErrorHandler?,
                 error: SslError?
             ) {
-                handler?.proceed()
+                // Enforce strict TLS: cancel expired/invalid SSL cert loads and quarantine provider
+                handler?.cancel()
+                val failedCandidate = embedSources.getOrNull(currentAttemptIndex)
+                if (error?.url != null && failedCandidate != null && !isExtracted.get()) {
+                    val host = runCatching { android.net.Uri.parse(error.url).host.orEmpty() }.getOrDefault("")
+                    val expectedHost = runCatching { android.net.Uri.parse(failedCandidate.embedUrl).host.orEmpty() }.getOrDefault("")
+                    if (host.isNotBlank() && (host.equals(expectedHost, true) || expectedHost.contains(host, true))) {
+                        AppLogger.stream("🚫 SSL error on ${failedCandidate.serverName} ($host). Quarantining & advancing...")
+                        ProviderHealthTracker.recordFailure(context, failedCandidate.serverId, "SSL")
+                        val gen = extractionGeneration.get()
+                        mainHandler.post {
+                            if (gen == extractionGeneration.get() && !isExtracted.get()) {
+                                advanceToNextCandidate()
+                            }
+                        }
+                    }
+                }
             }
 
             private fun handleUrlOverride(reqUrl: android.net.Uri?, isForMainFrame: Boolean): Boolean {
@@ -656,6 +699,8 @@ class WebViewStreamExtractor(
         }
 
         val candidate = embedSources[currentAttemptIndex]
+        currentCandidateStartMs = SystemClock.elapsedRealtime()
+        previewThumbnailsUrl = null
         onStatusUpdate(candidate.serverName, "Resolving stream from ${candidate.serverName}...")
         AppLogger.stream("Sniffing provider [${currentAttemptIndex + 1}/${embedSources.size}]: ${candidate.serverName} -> ${candidate.embedUrl}")
 
@@ -689,6 +734,7 @@ class WebViewStreamExtractor(
         timeoutRunnable = Runnable {
             if (gen == extractionGeneration.get() && !isExtracted.get()) {
                 AppLogger.stream("Candidate ${candidate.serverName} timed out after ${CANDIDATE_TIMEOUT_MS / 1000}s. Advancing...")
+                ProviderHealthTracker.recordFailure(context, candidate.serverId, "TIMEOUT")
                 advanceToNextCandidate()
             }
         }
@@ -742,7 +788,15 @@ class WebViewStreamExtractor(
     }
 
     private fun captureSubtitle(subtitleUrl: String, explicitLang: String? = null, explicitLabel: String? = null) {
-        if (subtitleUrl.contains("thumbnails.vtt", ignoreCase = true)) return
+        if (subtitleUrl.contains("thumbnails.vtt", ignoreCase = true) ||
+            subtitleUrl.contains("storyboard", ignoreCase = true)
+        ) {
+            if (previewThumbnailsUrl == null && subtitleUrl.startsWith("http")) {
+                previewThumbnailsUrl = subtitleUrl
+                AppLogger.stream("🖼️ Captured seekbar thumbnail sprite sheet: $subtitleUrl")
+            }
+            return
+        }
         if (interceptedSubtitleUrls.add(subtitleUrl)) {
             val lower = subtitleUrl.lowercase()
             val format = if (lower.contains(".srt")) "SRT" else "VTT"
@@ -809,11 +863,16 @@ class WebViewStreamExtractor(
         }
     }
 
-    private val httpClient = OkHttpClient.Builder()
-        .dns(hybridDns)
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .build()
+    private val fallbackHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(hybridDns)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val httpClient: OkHttpClient
+        get() = sharedBaseClient ?: fallbackHttpClient
 
     private fun isHlsUrl(url: String): Boolean {
         val lower = url.lowercase()
@@ -904,14 +963,16 @@ class WebViewStreamExtractor(
 
             httpClient.newCall(buildReq(url, rangeHeader = false)).execute().use { response ->
                 if (!response.isSuccessful) {
-                    AppLogger.stream("⚠️ OkHttp received status ${response.code} for $url, defaulting to TRUE")
-                    return url
+                    val code = response.code
+                    AppLogger.stream("🚫 Manifest HTTP $code rejected for $url")
+                    return if (code in 400..599) null else url
                 }
 
-                val manifest = response.body?.string() ?: return url
+                val manifest = response.body?.string() ?: return null
 
                 if (url.contains(".mpd", ignoreCase = true) || manifest.contains("<MPD")) {
                     AppLogger.stream("🎯 DASH MPD manifest verified: $url")
+                    StreamCache.putManifest(url, manifest, "application/dash+xml")
                     return url
                 }
 
@@ -921,13 +982,19 @@ class WebViewStreamExtractor(
                 }
 
                 if (manifest.contains("#EXT-X-STREAM-INF") || manifest.contains("#EXT-X-MEDIA")) {
-                    AppLogger.stream("🎯 Master playlist verified: $url")
+                    AppLogger.stream("🎯 Master playlist verified & cached: $url")
+                    StreamCache.putManifest(url, manifest)
                     return url
                 }
 
                 val segmentCount = manifest.split("#EXTINF").size - 1
                 AppLogger.stream("📊 Manifest segment count for $url: $segmentCount")
-                if (segmentCount >= 12 || segmentCount == 0) url else null
+                if (segmentCount >= 12 || segmentCount == 0) {
+                    StreamCache.putManifest(url, manifest)
+                    url
+                } else {
+                    null
+                }
             }
         } catch (e: Exception) {
             AppLogger.stream("⚠️ Manifest check error ($url): ${e.message}, defaulting to TRUE")
@@ -968,7 +1035,7 @@ class WebViewStreamExtractor(
                 AppLogger.stream("🍪 Attached active WebView session cookie (${activeCookie.length} chars)")
             }
 
-            CoroutineScope(Dispatchers.IO).launch {
+            ioScope.launch {
                 try {
                     val resolvedUrl = resolveRealStreamUrl(mediaUrl, updatedHeaders)
                     if (resolvedUrl != null) {
@@ -1075,25 +1142,28 @@ class WebViewStreamExtractor(
         }
 
         val captureGen = extractionGeneration.get()
-        mainHandler.postDelayed({
-            if (extractionGeneration.get() != captureGen || activeOwner !== this) {
-                AppLogger.stream("⏭️ Ignoring stale extracted stream from superseded extractor")
-                return@postDelayed
-            }
-            val streamLink = StreamLink(
-                serverId = candidate.serverId,
-                serverName = candidate.serverName,
-                url = cleanUrl,
-                format = format,
-                headers = requestHeaders,
-                subtitles = ArrayList(interceptedSubtitles)
-            )
+        if (extractionGeneration.get() != captureGen || activeOwner !== this) {
+            AppLogger.stream("⏭️ Ignoring stale extracted stream from superseded extractor")
+            return
+        }
+        val elapsedMs = (SystemClock.elapsedRealtime() - currentCandidateStartMs).coerceAtLeast(1L)
+        ProviderHealthTracker.recordSuccess(context, candidate.serverId, elapsedMs)
 
-            AppLogger.stream("✅ Native Stream Captured ($format): ${streamLink.url} with ${streamLink.subtitles.size} sidecar subtitles")
+        // Zero artificial 650ms sleep: hand verified stream to ExoPlayer immediately!
+        val streamLink = StreamLink(
+            serverId = candidate.serverId,
+            serverName = candidate.serverName,
+            url = cleanUrl,
+            format = format,
+            headers = requestHeaders,
+            subtitles = ArrayList(interceptedSubtitles),
+            previewThumbnailsUrl = previewThumbnailsUrl
+        )
 
-            resetWebViewToIdle()
-            onStreamExtracted(streamLink)
-        }, 650)
+        AppLogger.stream("✅ Native Stream Captured ($format in ${elapsedMs}ms): ${streamLink.url} (${streamLink.subtitles.size} sidecar subs, thumbs=${previewThumbnailsUrl != null})")
+
+        resetWebViewToIdle()
+        onStreamExtracted(streamLink)
     }
 
     private fun isMediaStream(url: String): Boolean {
@@ -1128,8 +1198,8 @@ class WebViewStreamExtractor(
     }
 
     private fun isSubtitleTrack(lower: String): Boolean {
-        if (lower.contains("thumbnails.vtt")) return false
         return lower.endsWith(".vtt") || lower.endsWith(".srt") ||
+            lower.contains("thumbnails.vtt") ||
             lower.contains("/subtitles/") || lower.contains("/captions/") ||
             (lower.contains("sub") && (lower.endsWith(".vtt") || lower.endsWith(".srt")))
     }
@@ -1447,6 +1517,7 @@ class WebViewStreamExtractor(
     fun release() {
         extractionGeneration.incrementAndGet()
         timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        ioScope.cancel()
         mainHandler.post {
             resetWebViewToIdle()
         }

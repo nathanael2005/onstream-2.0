@@ -7,6 +7,8 @@ import com.nate.core.domain.model.MediaDetail
 import com.nate.core.domain.model.SeasonDetail
 import com.nate.core.domain.repository.MediaRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,20 +50,25 @@ class MediaDetailViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = MediaDetailUiState.Loading
             try {
-                val detail = repository.getFullMediaDetail(mediaType, tmdbId)
-                currentDetail = detail
-                
-                var seasonDetail: SeasonDetail? = null
-                if (mediaType == "tv") {
-                    val validSeason = detail.seasons.firstOrNull { it.seasonNumber > 0 }?.seasonNumber ?: 1
-                    currentSeason = validSeason
-                    seasonDetail = runCatching { repository.getTvSeasonDetail(tmdbId, currentSeason) }.getOrNull()
+                // Parallel fetch: Room resume + single bundled TMDB detail + watch providers!
+                // Eliminates the old waterfall that fetched Season 1 and threw it away when resuming Season 4.
+                val (detail, latestResume, providers) = coroutineScope {
+                    val detailDef = async { repository.getFullMediaDetail(mediaType, tmdbId) }
+                    val resumeDef = async {
+                        runCatching {
+                            if (mediaType == "tv") repository.getLatestPlaybackResume(tmdbId)
+                            else repository.getPlaybackResume(tmdbId, 0, 0)
+                        }.getOrNull()
+                    }
+                    val providersDef = async {
+                        runCatching { repository.getWatchProviders(mediaType, tmdbId) }.getOrDefault(emptyList())
+                    }
+                    Triple(detailDef.await(), resumeDef.await(), providersDef.await())
                 }
 
-                val latestResume = runCatching {
-                    if (mediaType == "tv") repository.getLatestPlaybackResume(tmdbId)
-                    else repository.getPlaybackResume(tmdbId, 0, 0)
-                }.getOrNull()
+                val enrichedDetail = detail.copy(watchProviders = providers)
+                currentDetail = enrichedDetail
+
                 val savedResumeMs = latestResume?.positionMs ?: 0L
                 val resumeSeason = if (mediaType == "tv" && savedResumeMs > 5000L) {
                     latestResume?.seasonNumber?.takeIf { it > 0 }
@@ -70,13 +77,17 @@ class MediaDetailViewModel @Inject constructor(
                     latestResume?.episodeNumber?.takeIf { it > 0 }
                 } else null
 
-                if (resumeSeason != null && resumeSeason != currentSeason) {
-                    currentSeason = resumeSeason
-                    seasonDetail = runCatching { repository.getTvSeasonDetail(tmdbId, currentSeason) }.getOrNull()
+                var seasonDetail: SeasonDetail? = null
+                if (mediaType == "tv") {
+                    val targetSeason = resumeSeason
+                        ?: enrichedDetail.seasons.firstOrNull { it.seasonNumber > 0 }?.seasonNumber
+                        ?: 1
+                    currentSeason = targetSeason
+                    seasonDetail = runCatching { repository.getTvSeasonDetail(tmdbId, targetSeason) }.getOrNull()
                 }
 
                 _uiState.value = MediaDetailUiState.Success(
-                    detail = detail,
+                    detail = enrichedDetail,
                     selectedSeason = currentSeason,
                     currentSeasonDetail = seasonDetail,
                     isFavorite = isFavoriteState,
@@ -85,12 +96,11 @@ class MediaDetailViewModel @Inject constructor(
                     resumeEpisode = resumeEpisode
                 )
 
-                // Observe favorite state
                 launch {
                     repository.isFavorite(tmdbId).collectLatest { isFav ->
                         isFavoriteState = isFav
                         val state = _uiState.value
-                        if (state is MediaDetailUiState.Success) {
+                        if (state is MediaDetailUiState.Success && state.detail.mediaItem.tmdbId == tmdbId) {
                             _uiState.value = state.copy(isFavorite = isFav)
                         }
                     }

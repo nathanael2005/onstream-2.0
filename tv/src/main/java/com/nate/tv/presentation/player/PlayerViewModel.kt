@@ -5,15 +5,21 @@ import android.webkit.WebView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nate.core.common.AppLogger
+import com.nate.core.common.NetworkMonitor
 import com.nate.core.data.local.PlayerPreferences
 import com.nate.core.data.local.PlayerSettings
+import com.nate.core.data.player.InternetArchiveProvider
+import com.nate.core.data.player.ProviderHealthTracker
+import com.nate.core.data.player.StreamCache
 import com.nate.core.data.player.StreamFallbackManager
 import com.nate.core.data.player.SubtitleCue
 import com.nate.core.data.player.SubtitleFetcher
 import com.nate.core.data.player.SubtitleParser
+import com.nate.core.data.player.ThumbnailCue
 import com.nate.core.domain.model.EpisodeItem
 import com.nate.core.domain.model.PlaybackResume
 import com.nate.core.domain.model.StreamLink
+import com.nate.core.domain.model.StreamRequest
 import com.nate.core.domain.model.SubtitleLink
 import com.nate.core.domain.model.WatchHistory
 import com.nate.core.domain.repository.MediaRepository
@@ -26,13 +32,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import javax.inject.Inject
+import javax.inject.Named
 
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
     private val repository: MediaRepository,
+    val networkMonitor: NetworkMonitor,
+    @Named("sharedBaseClient") val sharedBaseClient: OkHttpClient,
     @ApplicationContext appContext: Context
 ) : ViewModel() {
 
@@ -58,6 +69,9 @@ class PlayerViewModel @Inject constructor(
 
     private val _activeSubtitleCues = MutableStateFlow<List<SubtitleCue>>(emptyList())
     val activeSubtitleCues: StateFlow<List<SubtitleCue>> = _activeSubtitleCues.asStateFlow()
+
+    private val _thumbnailCues = MutableStateFlow<List<ThumbnailCue>>(emptyList())
+    val thumbnailCues: StateFlow<List<ThumbnailCue>> = _thumbnailCues.asStateFlow()
 
     private val _subtitlesEnabled = MutableStateFlow(true)
     val subtitlesEnabled: StateFlow<Boolean> = _subtitlesEnabled.asStateFlow()
@@ -92,7 +106,12 @@ class PlayerViewModel @Inject constructor(
     private var loadMediaJob: Job? = null
     private var subtitleFetchJob: Job? = null
     private var subtitleDownloadJob: Job? = null
+    private var thumbnailDownloadJob: Job? = null
     private var lastNextEpisodeTime: Long = 0L
+    private var hasAppliedInitialPrefs: Boolean = false
+    private var cachedImdbId: String? = null
+    private var loadStartedAtMs: Long = 0L
+    private val archiveProvider by lazy { InternetArchiveProvider(sharedBaseClient) }
 
     var tmdbId: String = ""
     var mediaType: String = ""
@@ -108,9 +127,10 @@ class PlayerViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             playerPreferences.settingsFlow.collectLatest { settings ->
-                val isFirst = _playerSettings.value == PlayerSettings() && _uiState.value is PlayerUiState.Idle
                 _playerSettings.value = settings
-                if (isFirst) {
+                // Explicit boolean guard fixes bug where saved prefs matching defaults were skipped
+                if (!hasAppliedInitialPrefs) {
+                    hasAppliedInitialPrefs = true
                     _playbackSpeed.value = settings.defaultPlaybackSpeed
                     _aspectRatioMode.value = settings.defaultAspectRatio
                     _subtitlesEnabled.value = settings.autoEnableSubtitles
@@ -132,6 +152,7 @@ class PlayerViewModel @Inject constructor(
         loadMediaJob?.cancel()
         subtitleFetchJob?.cancel()
         subtitleDownloadJob?.cancel()
+        thumbnailDownloadJob?.cancel()
         streamExtractor?.release()
         streamExtractor = null
         _extractorWebView.value = null
@@ -140,8 +161,11 @@ class PlayerViewModel @Inject constructor(
         _externalSubtitles.value = emptyList()
         _activeExternalSubtitleUrl.value = null
         _activeSubtitleCues.value = emptyList()
+        _thumbnailCues.value = emptyList()
         _subtitleDelayMs.value = 0L
         _subtitlesEnabled.value = _playerSettings.value.autoEnableSubtitles
+        loadStartedAtMs = android.os.SystemClock.elapsedRealtime()
+        cachedImdbId = null
 
         this.tmdbId = tmdbId
         this.mediaType = type
@@ -165,7 +189,8 @@ class PlayerViewModel @Inject constructor(
         val sInfo = if (isTv) "Season $sNum • Episode $epNum" else "Movie"
         this.subtitleInfo = sInfo
 
-        val candidates = WebViewStreamExtractor.buildCandidates(tmdbId, type, season, episode)
+        val rawCandidates = WebViewStreamExtractor.buildCandidates(tmdbId, type, season, episode)
+        val candidates = ProviderHealthTracker.rankCandidates(context, rawCandidates) { it.serverId }
         availableEmbedServers = candidates.map {
             EmbedServerOption(
                 serverId = it.serverId,
@@ -177,10 +202,11 @@ class PlayerViewModel @Inject constructor(
 
         val startServer = availableEmbedServers.getOrElse(initialServerIndex) { availableEmbedServers.first() }
         val defaultEmbedUrl = startServer.embedUrl
+        val cacheKey = StreamCache.buildKey(tmdbId, type, season, episode)
         AppLogger.player("loadMedia: tmdbId=$tmdbId, type=$type, season=$season, episode=$episode, resumeMs=$resumePositionMs")
 
         // Kick off non-blocking automatic subtitle download in parallel for ALL movies & TV series
-        startAutoSubtitleFetch(tmdbId, isTv, if (isTv) sNum else null, if (isTv) epNum else null)
+        startAutoSubtitleFetch(tmdbId, isTv, if (isTv) sNum else null, if (isTv) epNum else null, cachedImdbId)
 
         _uiState.value = PlayerUiState.Sniffing(
             title = if (mediaTitle.isNotBlank()) mediaTitle else "Loading...",
@@ -192,7 +218,18 @@ class PlayerViewModel @Inject constructor(
 
         loadMediaJob = viewModelScope.launch {
             try {
-                // 1. Fast local Room resume lookup (< 5ms) — never block stream extraction on TMDB HTTP!
+                // 0. Ensure saved preferences are loaded before opening ExoPlayer
+                if (!hasAppliedInitialPrefs) {
+                    runCatching { playerPreferences.settingsFlow.first() }.getOrNull()?.let { prefs ->
+                        hasAppliedInitialPrefs = true
+                        _playerSettings.value = prefs
+                        _playbackSpeed.value = prefs.defaultPlaybackSpeed
+                        _aspectRatioMode.value = prefs.defaultAspectRatio
+                        _subtitlesEnabled.value = prefs.autoEnableSubtitles
+                    }
+                }
+
+                // 1. Fast local Room resume lookup (< 5ms)
                 val savedResumeMs = when {
                     forceStartFromBeginning -> 0L
                     pendingResumePosition > 0L -> pendingResumePosition
@@ -201,11 +238,19 @@ class PlayerViewModel @Inject constructor(
                     }.getOrDefault(0L)
                 }
 
-                // 2. Start WebView stream extraction IMMEDIATELY
-                streamExtractor = createExtractor(context, isTv, defaultEmbedUrl, savedResumeMs)
-                streamExtractor?.startExtractionWithCandidates(candidates, initialServerIndex)
+                // 2. L0 StreamCache instant hit (< 50ms) when opening default server
+                val cachedStream = if (initialServerIndex == 0) StreamCache.getStream(cacheKey) else null
+                if (cachedStream != null) {
+                    val elapsed = android.os.SystemClock.elapsedRealtime() - loadStartedAtMs
+                    AppLogger.player("⚡ L0 StreamCache HIT in ${elapsed}ms -> ${cachedStream.serverName}")
+                    transitionToReady(cachedStream, isTv, defaultEmbedUrl, savedResumeMs)
+                } else {
+                    // 3. Start WebView stream extraction IMMEDIATELY (health-ranked)
+                    streamExtractor = createExtractor(context, isTv, defaultEmbedUrl, savedResumeMs)
+                    streamExtractor?.startExtractionWithCandidates(candidates, initialServerIndex)
+                }
 
-                // 3. Fetch TMDB metadata & season details in parallel without blocking playback start
+                // 4. Fetch TMDB metadata & season details in parallel without blocking playback start
                 if (isTv) {
                     launch {
                         runCatching { repository.getTvSeasonDetail(tmdbId, sNum) }.getOrNull()?.let { seasonDetail ->
@@ -222,36 +267,53 @@ class PlayerViewModel @Inject constructor(
                             }
                         }
                     }
-                    if (seasonNumbers.isEmpty() || totalSeasons <= 0) {
-                        launch {
-                            runCatching { repository.getFullMediaDetail(type, tmdbId) }.getOrNull()?.let { full ->
-                                val validSeasons = full.seasons
-                                    .map { it.seasonNumber }
-                                    .filter { it > 0 }
-                                    .distinct()
-                                    .sorted()
-                                if (validSeasons.isNotEmpty()) {
-                                    seasonNumbers = validSeasons
-                                    totalSeasons = validSeasons.maxOrNull() ?: full.numberOfSeasons
-                                } else if (full.numberOfSeasons > 0) {
-                                    totalSeasons = full.numberOfSeasons
-                                }
-                            }
-                        }
-                    }
                 } else {
                     subtitleInfo = null
                 }
 
                 launch {
-                    val mediaDetail = runCatching { repository.getMediaDetail(type, tmdbId) }.getOrNull()
-                    if (mediaDetail != null) {
+                    val full = runCatching { repository.getFullMediaDetail(type, tmdbId) }.getOrNull()
+                    if (full != null) {
+                        val mediaDetail = full.mediaItem
                         mediaTitle = mediaDetail.title
                         posterUrl = mediaDetail.posterPath
+                        cachedImdbId = full.imdbId
+                        if (isTv && (seasonNumbers.isEmpty() || totalSeasons <= 0)) {
+                            val validSeasons = full.seasons
+                                .map { it.seasonNumber }
+                                .filter { it > 0 }
+                                .distinct()
+                                .sorted()
+                            if (validSeasons.isNotEmpty()) {
+                                seasonNumbers = validSeasons
+                                totalSeasons = validSeasons.maxOrNull() ?: full.numberOfSeasons
+                            } else if (full.numberOfSeasons > 0) {
+                                totalSeasons = full.numberOfSeasons
+                            }
+                        }
                         when (val cur = _uiState.value) {
                             is PlayerUiState.Sniffing -> _uiState.value = cur.copy(title = mediaTitle)
                             is PlayerUiState.Ready -> _uiState.value = cur.copy(title = mediaTitle)
                             else -> {}
+                        }
+                        // Non-blocking check for legal public-domain direct MP4s (movies only)
+                        if (!isTv && archiveProvider.supports(type, full.imdbId != null)) {
+                            launch {
+                                val archiveLinks = archiveProvider.resolve(
+                                    StreamRequest(
+                                        tmdbId = tmdbId,
+                                        imdbId = full.imdbId,
+                                        title = mediaDetail.title,
+                                        releaseYear = mediaDetail.releaseYear,
+                                        mediaType = type
+                                    )
+                                )
+                                if (archiveLinks.isNotEmpty()) {
+                                    val merged = (_availableStreams.value.filterNot { it.serverId == archiveProvider.id } + archiveLinks)
+                                    _availableStreams.value = merged
+                                    AppLogger.stream("📚 Archive.org public-domain MP4 available for ${mediaDetail.title}")
+                                }
+                            }
                         }
                     } else if (mediaTitle.isBlank()) {
                         mediaTitle = if (isTv) "Series" else "Movie"
@@ -269,10 +331,16 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun startAutoSubtitleFetch(tmdbId: String, isTv: Boolean, season: Int?, episode: Int?) {
+    private fun startAutoSubtitleFetch(
+        tmdbId: String,
+        isTv: Boolean,
+        season: Int?,
+        episode: Int?,
+        imdbIdHint: String? = null
+    ) {
         subtitleFetchJob?.cancel()
         subtitleFetchJob = viewModelScope.launch {
-            val fetched = SubtitleFetcher.fetchSubtitles(tmdbId, isTv, season, episode)
+            val fetched = SubtitleFetcher.fetchSubtitles(tmdbId, isTv, season, episode, imdbIdHint)
             if (fetched.isNotEmpty()) {
                 val merged = mergeSubtitles(fetched, _externalSubtitles.value)
                 _externalSubtitles.value = merged
@@ -394,6 +462,102 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun cycleAudioMode() {
+        val list = PlayerSettings.AUDIO_MODES
+        updateSubtitleSettings { s ->
+            val idx = (list.indexOf(s.audioMode) + 1) % list.size
+            s.copy(audioMode = list[idx])
+        }
+    }
+
+    fun toggleFrameRateMatch() {
+        updateSubtitleSettings { s ->
+            s.copy(frameRateMatchEnabled = !s.frameRateMatchEnabled)
+        }
+    }
+
+    fun updatePreferredQuality(quality: String) {
+        updateSubtitleSettings { s ->
+            s.copy(preferredQuality = quality)
+        }
+    }
+
+    fun invalidateCachedStream() {
+        val cacheKey = StreamCache.buildKey(tmdbId, mediaType, season, episode)
+        StreamCache.invalidateStream(cacheKey)
+    }
+
+    private fun loadThumbnailSprites(vttUrl: String?) {
+        thumbnailDownloadJob?.cancel()
+        if (vttUrl.isNullOrBlank()) {
+            _thumbnailCues.value = emptyList()
+            return
+        }
+        thumbnailDownloadJob = viewModelScope.launch {
+            val raw = SubtitleFetcher.downloadSubtitleText(vttUrl) ?: return@launch
+            val cues = withContext(Dispatchers.Default) {
+                SubtitleParser.parseThumbnailVtt(raw, vttUrl)
+            }
+            if (cues.isNotEmpty()) {
+                _thumbnailCues.value = cues
+                AppLogger.i("PLAYER", "Loaded ${cues.size} seekbar preview thumbnails")
+            }
+        }
+    }
+
+    private fun transitionToReady(
+        streamLink: StreamLink,
+        isTv: Boolean,
+        defaultEmbedUrl: String,
+        savedResumeMs: Long
+    ) {
+        val updatedList = (_availableStreams.value.filterNot { it.serverId == streamLink.serverId } + streamLink)
+        _availableStreams.value = updatedList
+        _activeStream.value = streamLink
+        fallbackManager = StreamFallbackManager(updatedList).apply {
+            moveToStream(streamLink.serverId)
+        }
+
+        if (streamLink.subtitles.isNotEmpty()) {
+            val merged = mergeSubtitles(_externalSubtitles.value, streamLink.subtitles)
+            _externalSubtitles.value = merged
+            if (_subtitlesEnabled.value && _activeExternalSubtitleUrl.value == null) {
+                val preferred = merged.firstOrNull { it.lang == "en" || it.lang.startsWith("en-") }
+                    ?: merged.first()
+                selectExternalSubtitle(preferred)
+            }
+        }
+
+        loadThumbnailSprites(streamLink.previewThumbnailsUrl)
+
+        val episodes = _availableEpisodes.value
+        val currentSeasonNum = season ?: 1
+        val hasNextInSeason = isTv && episode != null && episodes.any { it.episodeNumber > (episode ?: 0) }
+        val hasNextSeason = isTv && (
+            seasonNumbers.any { it > currentSeasonNum } ||
+                (totalSeasons > 0 && currentSeasonNum < totalSeasons)
+            )
+        val hasNext = hasNextInSeason || hasNextSeason
+        val elapsedMs = android.os.SystemClock.elapsedRealtime() - loadStartedAtMs
+
+        AppLogger.player("🎬 Ready in ${elapsedMs}ms (${streamLink.serverName}): ${streamLink.url} (resume=${savedResumeMs}ms)")
+
+        _uiState.value = PlayerUiState.Ready(
+            title = mediaTitle,
+            subtitleInfo = subtitleInfo,
+            activeStream = streamLink,
+            availableStreams = updatedList,
+            initialPositionMs = savedResumeMs,
+            durationMs = 0L,
+            isPlaying = true,
+            isBuffering = true,
+            playbackSpeed = _playbackSpeed.value,
+            aspectRatioMode = _aspectRatioMode.value,
+            hasNextEpisode = hasNext,
+            fallbackEmbedUrl = defaultEmbedUrl
+        )
+    }
+
     private fun createExtractor(
         context: Context,
         isTv: Boolean,
@@ -407,49 +571,9 @@ class PlayerViewModel @Inject constructor(
             },
             onStreamExtracted = { streamLink ->
                 _extractorWebView.value = null
-                val updatedList = (_availableStreams.value.filterNot { it.serverId == streamLink.serverId } + streamLink)
-                _availableStreams.value = updatedList
-                _activeStream.value = streamLink
-                fallbackManager = StreamFallbackManager(updatedList).apply {
-                    moveToStream(streamLink.serverId)
-                }
-
-                // Merge any sidecar subtitles intercepted from the embed into externalSubtitles
-                if (streamLink.subtitles.isNotEmpty()) {
-                    val merged = mergeSubtitles(_externalSubtitles.value, streamLink.subtitles)
-                    _externalSubtitles.value = merged
-                    if (_subtitlesEnabled.value && _activeExternalSubtitleUrl.value == null) {
-                        val preferred = merged.firstOrNull { it.lang == "en" || it.lang.startsWith("en-") }
-                            ?: merged.first()
-                        selectExternalSubtitle(preferred)
-                    }
-                }
-
-                val episodes = _availableEpisodes.value
-                val currentSeasonNum = season ?: 1
-                val hasNextInSeason = isTv && episode != null && episodes.any { it.episodeNumber > (episode ?: 0) }
-                val hasNextSeason = isTv && (
-                    seasonNumbers.any { it > currentSeasonNum } ||
-                        (totalSeasons > 0 && currentSeasonNum < totalSeasons)
-                    )
-                val hasNext = hasNextInSeason || hasNextSeason
-
-                AppLogger.player("🎬 Transitioning to Native ExoPlayer Ready state: ${streamLink.url} (resuming at ${savedResumeMs}ms)")
-
-                _uiState.value = PlayerUiState.Ready(
-                    title = mediaTitle,
-                    subtitleInfo = subtitleInfo,
-                    activeStream = streamLink,
-                    availableStreams = updatedList,
-                    initialPositionMs = savedResumeMs,
-                    durationMs = 0L,
-                    isPlaying = true,
-                    isBuffering = true,
-                    playbackSpeed = _playbackSpeed.value,
-                    aspectRatioMode = _aspectRatioMode.value,
-                    hasNextEpisode = hasNext,
-                    fallbackEmbedUrl = defaultEmbedUrl
-                )
+                val cacheKey = StreamCache.buildKey(tmdbId, mediaType, season, episode)
+                StreamCache.putStream(cacheKey, streamLink)
+                transitionToReady(streamLink, isTv, defaultEmbedUrl, savedResumeMs)
             },
             onAllExtractionsFailed = {
                 _extractorWebView.value = null
@@ -521,8 +645,29 @@ class PlayerViewModel @Inject constructor(
         )
     }
 
+    fun loadPreviousEpisode(context: Context) {
+        if (!_isTvMedia.value) return
+        val currentSeasonNum = season ?: 1
+        val currentEpNum = episode ?: 1
+        val prev = _availableEpisodes.value
+            .sortedByDescending { it.episodeNumber }
+            .firstOrNull { it.episodeNumber < currentEpNum }
+        if (prev != null) {
+            loadMedia(
+                tmdbId,
+                mediaType,
+                currentSeasonNum,
+                prev.episodeNumber,
+                context,
+                resumePositionMs = 0L,
+                forceStartFromBeginning = true
+            )
+        }
+    }
+
     fun recoverExpiredToken(currentPositionMs: Long, context: Context) {
-        AppLogger.player("⚠️ Mid-playback token expired at ${currentPositionMs}ms. Auto-refreshing stream...")
+        AppLogger.player("⚠️ Mid-playback token expired at ${currentPositionMs}ms. Invalidating cache & auto-refreshing...")
+        invalidateCachedStream()
         loadMedia(tmdbId, mediaType, season, episode, context, resumePositionMs = currentPositionMs)
     }
 
@@ -801,6 +946,8 @@ class PlayerViewModel @Inject constructor(
         subtitleFetchJob = null
         subtitleDownloadJob?.cancel()
         subtitleDownloadJob = null
+        thumbnailDownloadJob?.cancel()
+        thumbnailDownloadJob = null
         _extractorWebView.value = null
         streamExtractor?.release()
         streamExtractor = null
@@ -810,6 +957,7 @@ class PlayerViewModel @Inject constructor(
         _externalSubtitles.value = emptyList()
         _activeExternalSubtitleUrl.value = null
         _activeSubtitleCues.value = emptyList()
+        _thumbnailCues.value = emptyList()
         _audioTracks.value = emptyList()
         _availableEpisodes.value = emptyList()
         totalSeasons = 0

@@ -3,7 +3,6 @@ package com.nate.tv.presentation.settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,7 +37,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -55,6 +52,7 @@ import androidx.tv.material3.Text
 import com.nate.core.data.local.PlayerPreferences
 import com.nate.core.data.local.PlayerSettings
 import com.nate.tv.BuildConfig
+import com.nate.tv.ui.components.openRailOnLeftEdge
 import com.nate.tv.ui.theme.AppThemes
 import com.nate.tv.ui.theme.LocalAccentPalette
 import com.nate.tv.updater.AppUpdateInfo
@@ -70,7 +68,8 @@ fun AppSettingsScreen(
     accountEmail: String? = null,
     isGuest: Boolean = false,
     onSignOut: () -> Unit = {},
-    onOpenSignIn: () -> Unit = {}
+    onOpenSignIn: () -> Unit = {},
+    onOpenRail: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { PlayerPreferences(context.applicationContext) }
@@ -117,7 +116,7 @@ fun AppSettingsScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Customize theme colors, subtitles, and playback defaults across Nati TV",
+                    text = "Customize theme colors, audio mastering, frame-rate matching, subtitles & playback defaults",
                     color = Color(0xFF9CA3AF),
                     fontSize = 13.sp
                 )
@@ -143,7 +142,7 @@ fun AppSettingsScreen(
                     SettingsOptionRow(
                         label = if (signedIn) "Account: $accountEmail" else "Status: Guest Mode",
                         value = if (signedIn) "Signed In (Synced)" else "Not Signed In",
-                        drawerFocusRequester = drawerFocusRequester,
+                        onOpenRail = onOpenRail,
                         modifier = Modifier.focusRequester(contentFocusRequester),
                         onClick = {
                             if (signedIn) onSignOut() else onOpenSignIn()
@@ -153,14 +152,14 @@ fun AppSettingsScreen(
                         SettingsOptionRow(
                             label = "Sign Out of Account",
                             value = "Sign Out",
-                            drawerFocusRequester = drawerFocusRequester,
+                            onOpenRail = onOpenRail,
                             onClick = onSignOut
                         )
                     } else {
                         SettingsOptionRow(
                             label = "Sign In or Create Account",
                             value = "Sign In",
-                            drawerFocusRequester = drawerFocusRequester,
+                            onOpenRail = onOpenRail,
                             onClick = onOpenSignIn
                         )
                     }
@@ -175,7 +174,7 @@ fun AppSettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PlayerSettings.THEME_COLORS.chunked(5).forEachIndexed { rowIdx, rowThemes ->
+                    PlayerSettings.THEME_COLORS.chunked(5).forEach { rowThemes ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -185,15 +184,10 @@ fun AppSettingsScreen(
                                 val isSelected = settings.appThemeColor == themeName
                                 var isFocused by remember { mutableStateOf(false) }
 
-                                val cardMod = if (idx == 0) {
-                                    Modifier.focusProperties { left = drawerFocusRequester }
-                                } else {
-                                    Modifier
-                                }
-
                                 Row(
-                                    modifier = cardMod
+                                    modifier = Modifier
                                         .weight(1f)
+                                        .openRailOnLeftEdge(isLeftEdge = idx == 0, onOpenRail = onOpenRail)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(
                                             when {
@@ -267,7 +261,6 @@ fun AppSettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Live Preview Strip
                 val previewColor = when (settings.subtitleColor) {
                     "Yellow" -> Color(0xFFFFEA00)
                     "Cyan" -> Color(0xFF00E5FF)
@@ -313,7 +306,7 @@ fun AppSettingsScreen(
                     SettingsOptionRow(
                         label = "Auto-Enable Subtitles",
                         value = if (settings.autoEnableSubtitles) "On" else "Off",
-                        drawerFocusRequester = drawerFocusRequester,
+                        onOpenRail = onOpenRail,
                         onClick = {
                             scope.launch { prefs.update { it.copy(autoEnableSubtitles = !it.autoEnableSubtitles) } }
                         }
@@ -321,7 +314,7 @@ fun AppSettingsScreen(
                     SettingsOptionRow(
                         label = "Subtitle Color",
                         value = settings.subtitleColor,
-                        drawerFocusRequester = drawerFocusRequester,
+                        onOpenRail = onOpenRail,
                         onClick = {
                             scope.launch {
                                 prefs.update { s ->
@@ -334,7 +327,7 @@ fun AppSettingsScreen(
                     SettingsOptionRow(
                         label = "Subtitle Size",
                         value = settings.subtitleSize,
-                        drawerFocusRequester = drawerFocusRequester,
+                        onOpenRail = onOpenRail,
                         onClick = {
                             scope.launch {
                                 prefs.update { s ->
@@ -347,7 +340,7 @@ fun AppSettingsScreen(
                     SettingsOptionRow(
                         label = "Vertical Position",
                         value = settings.subtitlePosition,
-                        drawerFocusRequester = drawerFocusRequester,
+                        onOpenRail = onOpenRail,
                         onClick = {
                             scope.launch {
                                 prefs.update { s ->
@@ -360,7 +353,7 @@ fun AppSettingsScreen(
                     SettingsOptionRow(
                         label = "Background Opacity",
                         value = "${settings.subtitleBackgroundOpacity}%",
-                        drawerFocusRequester = drawerFocusRequester,
+                        onOpenRail = onOpenRail,
                         onClick = {
                             scope.launch {
                                 prefs.update { s ->
@@ -373,18 +366,52 @@ fun AppSettingsScreen(
                 }
             }
 
-            // 3. Playback Defaults
+            // 3. Playback, Cinema Audio & HDMI Frame Rate Matching
             item {
                 SettingsSectionHeader(
                     icon = Icons.Outlined.Speed,
-                    title = "Playback Defaults"
+                    title = "Playback, Audio & TV Display"
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SettingsOptionRow(
+                        label = "Audio Mastering Mode",
+                        value = settings.audioMode,
+                        onOpenRail = onOpenRail,
+                        onClick = {
+                            scope.launch {
+                                prefs.update { s ->
+                                    val next = PlayerSettings.AUDIO_MODES[(PlayerSettings.AUDIO_MODES.indexOf(s.audioMode) + 1) % PlayerSettings.AUDIO_MODES.size]
+                                    s.copy(audioMode = next)
+                                }
+                            }
+                        }
+                    )
+                    SettingsOptionRow(
+                        label = "Preferred Video Quality",
+                        value = settings.preferredQuality,
+                        onOpenRail = onOpenRail,
+                        onClick = {
+                            scope.launch {
+                                prefs.update { s ->
+                                    val next = PlayerSettings.QUALITIES[(PlayerSettings.QUALITIES.indexOf(s.preferredQuality) + 1) % PlayerSettings.QUALITIES.size]
+                                    s.copy(preferredQuality = next)
+                                }
+                            }
+                        }
+                    )
+                    SettingsOptionRow(
+                        label = "Match Content Frame Rate (24p Cinema)",
+                        value = if (settings.frameRateMatchEnabled) "On" else "Off",
+                        onOpenRail = onOpenRail,
+                        onClick = {
+                            scope.launch { prefs.update { it.copy(frameRateMatchEnabled = !it.frameRateMatchEnabled) } }
+                        }
+                    )
+                    SettingsOptionRow(
                         label = "Default Playback Speed",
                         value = "${settings.defaultPlaybackSpeed}x",
-                        drawerFocusRequester = drawerFocusRequester,
+                        onOpenRail = onOpenRail,
                         onClick = {
                             scope.launch {
                                 prefs.update { s ->
@@ -397,7 +424,7 @@ fun AppSettingsScreen(
                     SettingsOptionRow(
                         label = "Default Aspect Ratio",
                         value = settings.defaultAspectRatio,
-                        drawerFocusRequester = drawerFocusRequester,
+                        onOpenRail = onOpenRail,
                         onClick = {
                             scope.launch {
                                 prefs.update { s ->
@@ -420,7 +447,7 @@ fun AppSettingsScreen(
                 SettingsOptionRow(
                     label = "Check for Updates",
                     value = updateStatus,
-                    drawerFocusRequester = drawerFocusRequester,
+                    onOpenRail = onOpenRail,
                     onClick = {
                         updateStatus = "Checking..."
                         scope.launch {
@@ -471,7 +498,7 @@ private fun SettingsSectionHeader(
 private fun SettingsOptionRow(
     label: String,
     value: String,
-    drawerFocusRequester: FocusRequester,
+    onOpenRail: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -481,6 +508,7 @@ private fun SettingsOptionRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .openRailOnLeftEdge(isLeftEdge = true, onOpenRail = onOpenRail)
             .clip(RoundedCornerShape(10.dp))
             .background(if (isFocused) Color.White.copy(alpha = 0.16f) else palette.railSurface)
             .border(
@@ -488,7 +516,6 @@ private fun SettingsOptionRow(
                 color = if (isFocused) palette.accent else Color.White.copy(alpha = 0.08f),
                 shape = RoundedCornerShape(10.dp)
             )
-            .focusProperties { left = drawerFocusRequester }
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 14.dp),

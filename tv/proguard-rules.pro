@@ -11,6 +11,7 @@
 # Keep all app packages' reflection/serialization/DI classes intact while R8 shrinks unused third-party bloat
 -keep class com.nate.core.data.** { *; }
 -keep class com.nate.core.domain.** { *; }
+-keep class com.nate.core.common.** { *; }
 -keep class com.nate.core.di.** { *; }
 -keep class com.nate.tv.presentation.player.extractor.** { *; }
 -keep class com.nate.tv.updater.** { *; }
@@ -49,10 +50,13 @@
 # DataStore
 -keep class androidx.datastore.** { *; }
 
-# Media3 ExoPlayer & UI
+# Media3 ExoPlayer, Cache, DataSource & UI
 -dontwarn androidx.media3.**
 -keep class androidx.media3.common.** { *; }
 -keep class androidx.media3.exoplayer.** { *; }
+-keep class androidx.media3.datasource.** { *; }
+-keep class androidx.media3.database.** { *; }
+-keep class androidx.media3.session.** { *; }
 -keep class androidx.media3.ui.** { *; }
 
 # Coil Image Loader

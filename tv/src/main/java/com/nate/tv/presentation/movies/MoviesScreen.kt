@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -19,10 +21,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -32,12 +39,14 @@ import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import com.nate.core.domain.model.MediaItem
+import com.nate.tv.ui.components.CardContextMenuDialog
 import com.nate.tv.ui.components.CatalogSkeletonScreen
 import com.nate.tv.ui.components.HeroBanner
 import com.nate.tv.ui.components.MovieCard
+import com.nate.tv.ui.components.openRailOnLeftEdge
 import com.nate.tv.ui.theme.LocalAccentPalette
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun MoviesScreen(
     viewModel: MoviesViewModel,
@@ -45,15 +54,27 @@ fun MoviesScreen(
     onPlayClick: (MediaItem) -> Unit,
     drawerFocusRequester: FocusRequester,
     contentFocusRequester: FocusRequester? = null,
+    onOpenRail: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val palette = LocalAccentPalette.current
+    var contextMenuItem by remember { mutableStateOf<MediaItem?>(null) }
+
+    contextMenuItem?.let { item ->
+        CardContextMenuDialog(
+            mediaItem = item,
+            onPlayNow = { onPlayClick(item) },
+            onOpenDetails = { onMediaClick(item) },
+            onDismiss = { contextMenuItem = null }
+        )
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(palette.appBackground)
+            .focusGroup()
     ) {
         when (val state = uiState) {
             is MoviesUiState.Loading -> {
@@ -73,6 +94,9 @@ fun MoviesScreen(
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(
                         onClick = { viewModel.loadMovies() },
+                        modifier = Modifier
+                            .then(if (contentFocusRequester != null) Modifier.focusRequester(contentFocusRequester) else Modifier)
+                            .openRailOnLeftEdge(isLeftEdge = true, onOpenRail = onOpenRail),
                         colors = ButtonDefaults.colors(
                             containerColor = palette.accent,
                             contentColor = palette.onAccent,
@@ -87,10 +111,18 @@ fun MoviesScreen(
             is MoviesUiState.Success -> {
                 val listState = rememberLazyListState()
                 val pendingHeroState = remember(state.featured) { mutableStateOf(state.featured) }
+                val activeHeroState = remember(state.featured) { mutableStateOf(state.featured) }
+
+                LaunchedEffect(pendingHeroState.value) {
+                    kotlinx.coroutines.delay(260L)
+                    activeHeroState.value = pendingHeroState.value
+                }
 
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusGroup(),
                     contentPadding = PaddingValues(
                         start = 28.dp,
                         end = 28.dp,
@@ -99,23 +131,22 @@ fun MoviesScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(26.dp)
                 ) {
-                    item {
-                        val pending = pendingHeroState.value
-                        val activeHero = remember(state.featured) { mutableStateOf(state.featured) }
-                        LaunchedEffect(pending) {
-                            kotlinx.coroutines.delay(260L)
-                            activeHero.value = pending
-                        }
+                    item(key = "movies_hero") {
                         HeroBanner(
-                            mediaItem = activeHero.value ?: state.featured,
+                            mediaItem = activeHeroState.value ?: state.featured,
                             onPlayClick = onPlayClick,
                             onDetailsClick = onMediaClick,
-                            playFocusRequester = contentFocusRequester
+                            playFocusRequester = contentFocusRequester,
+                            onOpenRail = onOpenRail
                         )
                     }
 
                     itemsIndexed(state.categories, key = { _, cat -> cat.id }) { _, category ->
-                        Column {
+                        val rowFallback = remember(category.id) { FocusRequester() }
+                        val rowState = rememberSaveable(category.id, saver = LazyListState.Saver) {
+                            LazyListState()
+                        }
+                        Column(modifier = Modifier.focusGroup()) {
                             Text(
                                 text = category.name,
                                 color = Color.White,
@@ -124,18 +155,23 @@ fun MoviesScreen(
                                 modifier = Modifier.padding(bottom = 10.dp, start = 4.dp)
                             )
                             LazyRow(
+                                state = rowState,
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusGroup()
+                                    .focusRestorer { rowFallback }
                             ) {
                                 itemsIndexed(category.items, key = { _, item -> "${category.id}_${item.tmdbId}" }) { index, item ->
-                                    val itemModifier = if (index == 0) {
-                                        Modifier.focusProperties { left = drawerFocusRequester }
-                                    } else Modifier
                                     MovieCard(
                                         mediaItem = item,
                                         onClick = { onMediaClick(item) },
+                                        onLongClick = { contextMenuItem = item },
                                         onFocused = { pendingHeroState.value = it },
-                                        modifier = itemModifier
+                                        modifier = Modifier
+                                            .then(if (index == 0) Modifier.focusRequester(rowFallback) else Modifier)
+                                            .openRailOnLeftEdge(isLeftEdge = index == 0, onOpenRail = onOpenRail)
                                     )
                                 }
                             }

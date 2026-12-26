@@ -49,11 +49,15 @@ interface MediaRepository {
     suspend fun deleteFavorite(tmdbId: String)
 
     // Local Playback Resume
+    fun getAllPlaybackResumes(): Flow<List<PlaybackResume>>
     suspend fun getPlaybackResume(tmdbId: String, season: Int, episode: Int): PlaybackResume?
     suspend fun getLatestPlaybackResume(tmdbId: String): PlaybackResume?
     suspend fun savePlaybackResume(item: PlaybackResume)
     suspend fun deletePlaybackResume(tmdbId: String, season: Int, episode: Int)
     suspend fun deleteAllPlaybackResumesForMedia(tmdbId: String)
+
+    // Watch Providers (official region-aware streaming & free-with-ads availability)
+    suspend fun getWatchProviders(type: String, tmdbId: String): List<com.nate.core.domain.model.WatchProviderInfo>
 
     // Account Isolation & Cloud Sync
     suspend fun clearLocalUserData()

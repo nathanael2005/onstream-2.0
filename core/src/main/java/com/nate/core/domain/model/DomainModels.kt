@@ -52,6 +52,15 @@ data class SeasonDetail(
 
 @Immutable
 @Parcelize
+data class WatchProviderInfo(
+    val providerId: Int,
+    val name: String,
+    val logoPath: String?,
+    val monetizationType: String // "flatrate", "free", "ads", "rent", "buy"
+) : Parcelable
+
+@Immutable
+@Parcelize
 data class MediaDetail(
     val mediaItem: MediaItem,
     val numberOfSeasons: Int,
@@ -63,7 +72,12 @@ data class MediaDetail(
     val similar: List<MediaItem> = emptyList(),
     val cast: List<String> = emptyList(),
     val production: List<String> = emptyList(),
-    val country: String? = null
+    val country: String? = null,
+    val imdbId: String? = null,
+    val logoPath: String? = null,
+    val trailerKey: String? = null,
+    val director: String? = null,
+    val watchProviders: List<WatchProviderInfo> = emptyList()
 ) : Parcelable
 
 @Immutable
@@ -88,7 +102,8 @@ data class StreamLink(
     val url: String,
     val format: String, // "HLS", "DASH", "MP4"
     val headers: Map<String, String>? = null,
-    val subtitles: List<SubtitleLink> = emptyList()
+    val subtitles: List<SubtitleLink> = emptyList(),
+    val previewThumbnailsUrl: String? = null
 )
 
 @Immutable

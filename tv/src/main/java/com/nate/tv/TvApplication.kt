@@ -7,9 +7,12 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import com.nate.core.data.player.ProviderHealthTracker
+import com.nate.core.data.player.SubtitleFetcher
 import dagger.hilt.android.HiltAndroidApp
 import okhttp3.OkHttpClient
 import javax.inject.Inject
+import javax.inject.Named
 
 @HiltAndroidApp
 class TvApplication : Application(), ImageLoaderFactory {
@@ -17,8 +20,17 @@ class TvApplication : Application(), ImageLoaderFactory {
     @Inject
     lateinit var okHttpClient: OkHttpClient
 
+    @Inject
+    @Named("sharedBaseClient")
+    lateinit var sharedBaseClient: OkHttpClient
+
     override fun onCreate() {
         super.onCreate()
+
+        // Wire single shared HTTP pool into SubtitleFetcher & WebViewStreamExtractor + load EWMA provider health
+        SubtitleFetcher.attachSharedClient(sharedBaseClient)
+        com.nate.tv.presentation.player.extractor.WebViewStreamExtractor.attachSharedClient(sharedBaseClient)
+        ProviderHealthTracker.init(this)
 
         if (BuildConfig.DEBUG) {
             try {

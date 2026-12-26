@@ -44,6 +44,9 @@ interface FavoritesDao {
 @Dao
 interface PlaybackResumeDao {
 
+    @Query("SELECT * FROM playback_resume ORDER BY updatedAt DESC")
+    fun getAllPlaybackResumes(): Flow<List<PlaybackResumeEntity>>
+
     @Query("SELECT * FROM playback_resume WHERE id = :id LIMIT 1")
     suspend fun getPlaybackResumeById(id: String): PlaybackResumeEntity?
 

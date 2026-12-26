@@ -47,7 +47,11 @@ data class TmdbDetailDto(
     @SerializedName("production_companies") val productionCompanies: List<TmdbNamedDto>? = null,
     @SerializedName("production_countries") val productionCountries: List<TmdbNamedDto>? = null,
     @SerializedName("origin_country") val originCountry: List<String>? = null,
-    @SerializedName("credits") val credits: TmdbCreditsDto? = null
+    @SerializedName("credits") val credits: TmdbCreditsDto? = null,
+    @SerializedName("videos") val videos: TmdbVideosDto? = null,
+    @SerializedName("images") val images: TmdbImagesDto? = null,
+    @SerializedName("external_ids") val externalIds: TmdbExternalIdsDto? = null,
+    @SerializedName("recommendations") val recommendations: TmdbResponse<TmdbMediaDto>? = null
 )
 
 data class TmdbNamedDto(
@@ -55,11 +59,61 @@ data class TmdbNamedDto(
 )
 
 data class TmdbCreditsDto(
-    @SerializedName("cast") val cast: List<TmdbCastDto>?
+    @SerializedName("cast") val cast: List<TmdbCastDto>?,
+    @SerializedName("crew") val crew: List<TmdbCrewDto>? = null
 )
 
 data class TmdbCastDto(
     @SerializedName("name") val name: String?
+)
+
+data class TmdbCrewDto(
+    @SerializedName("name") val name: String?,
+    @SerializedName("job") val job: String?
+)
+
+data class TmdbVideosDto(
+    @SerializedName("results") val results: List<TmdbVideoItemDto>?
+)
+
+data class TmdbVideoItemDto(
+    @SerializedName("key") val key: String?,
+    @SerializedName("site") val site: String?,
+    @SerializedName("type") val type: String?,
+    @SerializedName("official") val official: Boolean?
+)
+
+data class TmdbImagesDto(
+    @SerializedName("logos") val logos: List<TmdbLogoDto>?
+)
+
+data class TmdbLogoDto(
+    @SerializedName("file_path") val filePath: String?,
+    @SerializedName("iso_639_1") val iso6391: String?,
+    @SerializedName("vote_average") val voteAverage: Double?
+)
+
+data class TmdbExternalIdsDto(
+    @SerializedName("imdb_id") val imdbId: String?
+)
+
+data class TmdbWatchProvidersResponse(
+    @SerializedName("id") val id: Int,
+    @SerializedName("results") val results: Map<String, TmdbWatchProviderRegionDto>?
+)
+
+data class TmdbWatchProviderRegionDto(
+    @SerializedName("flatrate") val flatrate: List<TmdbWatchProviderItemDto>? = null,
+    @SerializedName("free") val free: List<TmdbWatchProviderItemDto>? = null,
+    @SerializedName("ads") val ads: List<TmdbWatchProviderItemDto>? = null,
+    @SerializedName("rent") val rent: List<TmdbWatchProviderItemDto>? = null,
+    @SerializedName("buy") val buy: List<TmdbWatchProviderItemDto>? = null
+)
+
+data class TmdbWatchProviderItemDto(
+    @SerializedName("provider_id") val providerId: Int,
+    @SerializedName("provider_name") val providerName: String?,
+    @SerializedName("logo_path") val logoPath: String?
 )
 
 data class TmdbSeasonInfoDto(
@@ -143,17 +197,30 @@ interface MediaApiService {
         @Query("page") page: Int = 1
     ): TmdbResponse<TmdbMediaDto>
 
+    // Single round-trip fetches cast, director, trailers, PNG logos, IMDb ID & recommendations!
     @GET("movie/{id}")
     suspend fun getMovieDetail(
         @Path("id") id: String,
-        @Query("append_to_response") appendToResponse: String = "credits"
+        @Query("append_to_response") appendToResponse: String = "credits,videos,images,external_ids,recommendations",
+        @Query("include_image_language") includeImageLanguage: String = "en,null"
     ): TmdbDetailDto
 
     @GET("tv/{id}")
     suspend fun getTvDetail(
         @Path("id") id: String,
-        @Query("append_to_response") appendToResponse: String = "credits"
+        @Query("append_to_response") appendToResponse: String = "credits,videos,images,external_ids,recommendations",
+        @Query("include_image_language") includeImageLanguage: String = "en,null"
     ): TmdbDetailDto
+
+    @GET("movie/{id}/watch/providers")
+    suspend fun getMovieWatchProviders(
+        @Path("id") id: String
+    ): TmdbWatchProvidersResponse
+
+    @GET("tv/{id}/watch/providers")
+    suspend fun getTvWatchProviders(
+        @Path("id") id: String
+    ): TmdbWatchProvidersResponse
 
     @GET("tv/{id}/season/{season_number}")
     suspend fun getTvSeasonDetail(

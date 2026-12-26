@@ -4,27 +4,52 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * Centralized High-Performance Logger for NateTV / Vibro Native Android.
- * Formats every event with category icons, unified tag, and thread information.
- * Also publishes a real-time buffer of logs for on-screen TV diagnostics.
+ * Low-GC Centralized Logger for Nati TV / OnStream.
+ * Uses a bounded ArrayDeque ring buffer and ThreadLocal SimpleDateFormat,
+ * avoiding full-queue list copies on every log event (critical on 1GB RAM TVs).
  */
 object AppLogger {
     private const val MASTER_TAG = "NateTV"
     private const val MAX_ON_SCREEN_LOGS = 200
-    private val logQueue = ConcurrentLinkedQueue<String>()
+    private const val EMIT_INTERVAL_MS = 250L
+
+    private val lock = Any()
+    private val ringBuffer = ArrayDeque<String>(MAX_ON_SCREEN_LOGS)
+    private var lastEmitMs = 0L
+
     private val _liveLogs = MutableStateFlow<List<String>>(emptyList())
     val liveLogs: StateFlow<List<String>> = _liveLogs.asStateFlow()
 
-    private fun pushLog(formatted: String) {
-        logQueue.add(formatted)
-        while (logQueue.size > MAX_ON_SCREEN_LOGS) {
-            logQueue.poll()
-        }
-        _liveLogs.value = logQueue.toList()
+    @Volatile
+    var liveLoggingEnabled: Boolean = false
+
+    private val timeFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
     }
+
+    private fun pushLog(formatted: String, forceEmit: Boolean = false) {
+        val now = System.currentTimeMillis()
+        var snapshot: List<String>? = null
+        synchronized(lock) {
+            if (ringBuffer.size >= MAX_ON_SCREEN_LOGS) {
+                ringBuffer.removeFirst()
+            }
+            ringBuffer.addLast(formatted)
+            // Only allocate snapshot list when inspector is listening or on errors, throttled
+            if (forceEmit || (liveLoggingEnabled && now - lastEmitMs >= EMIT_INTERVAL_MS)) {
+                lastEmitMs = now
+                snapshot = ArrayList(ringBuffer)
+            }
+        }
+        snapshot?.let { _liveLogs.value = it }
+    }
+
+    fun getSnapshot(): List<String> = synchronized(lock) { ArrayList(ringBuffer) }
 
     fun d(category: String, message: String) {
         val formatted = formatMessage(category, message)
@@ -40,8 +65,9 @@ object AppLogger {
 
     fun w(category: String, message: String, throwable: Throwable? = null) {
         val formatted = if (throwable != null) {
-            Log.w(MASTER_TAG, formatMessage(category, message), throwable)
-            formatMessage(category, "$message (${throwable.message})")
+            val f = formatMessage(category, message)
+            Log.w(MASTER_TAG, f, throwable)
+            "$f (${throwable.message})"
         } else {
             val f = formatMessage(category, message)
             Log.w(MASTER_TAG, f)
@@ -52,17 +78,17 @@ object AppLogger {
 
     fun e(category: String, message: String, throwable: Throwable? = null) {
         val formatted = if (throwable != null) {
-            Log.e(MASTER_TAG, formatMessage(category, message), throwable)
-            formatMessage(category, "$message (${throwable.message})")
+            val f = formatMessage(category, message)
+            Log.e(MASTER_TAG, f, throwable)
+            "$f (${throwable.message})"
         } else {
             val f = formatMessage(category, message)
             Log.e(MASTER_TAG, f)
             f
         }
-        pushLog(formatted)
+        pushLog(formatted, forceEmit = true)
     }
 
-    // Specialized high-visibility loggers
     fun player(message: String) = i("🎬 PLAYER", message)
     fun network(message: String) = i("🌐 NETWORK", message)
     fun stream(message: String) = i("⚡ STREAM", message)
@@ -71,7 +97,7 @@ object AppLogger {
     fun error(message: String, t: Throwable? = null) = e("❌ ERROR", message, t)
 
     private fun formatMessage(category: String, message: String): String {
-        val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        val time = timeFormatter.get()?.format(Date()) ?: "--:--:--"
         return "[$time $category] $message"
     }
 }

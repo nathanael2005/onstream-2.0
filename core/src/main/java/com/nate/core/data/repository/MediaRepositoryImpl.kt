@@ -34,6 +34,13 @@ class MediaRepositoryImpl @Inject constructor(
     private val authSessionManager: AuthSessionManager? = null
 ) : MediaRepository {
 
+    @Volatile
+    private var cachedTrendingMovies: List<MediaItem> = emptyList()
+    @Volatile
+    private var cachedTrendingTv: List<MediaItem> = emptyList()
+    @Volatile
+    private var trendingCachedAtMs: Long = 0L
+
     // Network API Calls
     override suspend fun getCategories(): List<Category> = withContext(Dispatchers.IO) {
         val categories = mutableListOf<Category>()
@@ -48,6 +55,11 @@ class MediaRepositoryImpl @Inject constructor(
 
                 val trendingMovies = trendingMoviesDeferred.await()
                 val trendingTv = trendingTvDeferred.await()
+                if (trendingMovies.isNotEmpty() || trendingTv.isNotEmpty()) {
+                    cachedTrendingMovies = trendingMovies
+                    cachedTrendingTv = trendingTv
+                    trendingCachedAtMs = System.currentTimeMillis()
+                }
                 val popularMovies = popularMoviesDeferred.await()
                 val popularTv = popularTvDeferred.await()
                 val topRatedMovies = topRatedMoviesDeferred.await()
@@ -133,9 +145,23 @@ class MediaRepositoryImpl @Inject constructor(
 
     override suspend fun getTrending(page: Int): List<MediaItem> = withContext(Dispatchers.IO) {
         try {
-            val movies = apiService.getTrendingMovies(page).results.map { it.toDomain("movie") }
-            val tv = apiService.getTrendingTv(page).results.map { it.toDomain("tv") }
-            (movies + tv).shuffled()
+            if (page == 1 && System.currentTimeMillis() - trendingCachedAtMs < 60_000L &&
+                (cachedTrendingMovies.isNotEmpty() || cachedTrendingTv.isNotEmpty())
+            ) {
+                return@withContext (cachedTrendingMovies + cachedTrendingTv).shuffled()
+            }
+            coroutineScope {
+                val moviesDeferred = async { apiService.getTrendingMovies(page).results.map { it.toDomain("movie") } }
+                val tvDeferred = async { apiService.getTrendingTv(page).results.map { it.toDomain("tv") } }
+                val movies = moviesDeferred.await()
+                val tv = tvDeferred.await()
+                if (page == 1) {
+                    cachedTrendingMovies = movies
+                    cachedTrendingTv = tv
+                    trendingCachedAtMs = System.currentTimeMillis()
+                }
+                (movies + tv).shuffled()
+            }
         } catch (_: Exception) {
             emptyList()
         }
@@ -228,58 +254,75 @@ class MediaRepositoryImpl @Inject constructor(
 
     override suspend fun getFullMediaDetail(type: String, tmdbId: String): com.nate.core.domain.model.MediaDetail = withContext(Dispatchers.IO) {
         try {
-            coroutineScope {
-                val isTv = type == "tv"
-                val detailDeferred = async {
-                    if (isTv) apiService.getTvDetail(tmdbId) else apiService.getMovieDetail(tmdbId)
-                }
-                val similarDeferred = async {
-                    runCatching {
-                        if (isTv) apiService.getSimilarTv(tmdbId).results.map { it.toDomain("tv") }
-                        else apiService.getSimilarMovies(tmdbId).results.map { it.toDomain("movie") }
-                    }.getOrDefault(emptyList())
-                }
+            val isTv = type == "tv"
+            // Single HTTP request fetches cast, director, trailers, transparent logo, IMDb ID & recommendations!
+            val dto = if (isTv) apiService.getTvDetail(tmdbId) else apiService.getMovieDetail(tmdbId)
+            val mediaItem = dto.toDomain(type)
 
-                val dto = detailDeferred.await()
-                val similar = similarDeferred.await()
-                val mediaItem = dto.toDomain(type)
+            val similar = dto.recommendations?.results
+                ?.filter { !it.posterPath.isNullOrBlank() }
+                ?.map { it.toDomain(type) }
+                ?.take(16)
+                ?: emptyList()
 
-                val seasonsInfo = dto.seasons?.filter { it.seasonNumber > 0 }?.map {
-                    com.nate.core.domain.model.SeasonInfo(
-                        seasonNumber = it.seasonNumber,
-                        name = it.name ?: "Season ${it.seasonNumber}",
-                        episodeCount = it.episodeCount ?: 0,
-                        posterPath = it.posterPath?.let { p -> "https://image.tmdb.org/t/p/w500$p" }
-                    )
-                } ?: emptyList()
-
-                val castList = dto.credits?.cast
-                    ?.mapNotNull { it.name?.takeIf { n -> n.isNotBlank() } }
-                    ?.take(6)
-                    ?: emptyList()
-                val productionList = dto.productionCompanies
-                    ?.mapNotNull { it.name?.takeIf { n -> n.isNotBlank() } }
-                    ?.take(3)
-                    ?: emptyList()
-                val countryName = dto.productionCountries
-                    ?.mapNotNull { it.name?.takeIf { n -> n.isNotBlank() } }
-                    ?.firstOrNull()
-                    ?: dto.originCountry?.firstOrNull()
-
-                com.nate.core.domain.model.MediaDetail(
-                    mediaItem = mediaItem,
-                    numberOfSeasons = dto.numberOfSeasons ?: seasonsInfo.size,
-                    numberOfEpisodes = dto.numberOfEpisodes ?: 0,
-                    genres = dto.genres?.map { it.name } ?: emptyList(),
-                    runtime = mediaItem.runtime,
-                    tagline = dto.tagline,
-                    seasons = seasonsInfo,
-                    similar = similar,
-                    cast = castList,
-                    production = productionList,
-                    country = countryName
+            val seasonsInfo = dto.seasons?.filter { it.seasonNumber > 0 }?.map {
+                com.nate.core.domain.model.SeasonInfo(
+                    seasonNumber = it.seasonNumber,
+                    name = it.name ?: "Season ${it.seasonNumber}",
+                    episodeCount = it.episodeCount ?: 0,
+                    posterPath = it.posterPath?.let { p -> "https://image.tmdb.org/t/p/w500$p" }
                 )
-            }
+            } ?: emptyList()
+
+            val castList = dto.credits?.cast
+                ?.mapNotNull { it.name?.takeIf { n -> n.isNotBlank() } }
+                ?.take(8)
+                ?: emptyList()
+            val directorName = dto.credits?.crew
+                ?.firstOrNull { it.job.equals("Director", ignoreCase = true) || it.job.equals("Creator", ignoreCase = true) }
+                ?.name
+                ?.takeIf { it.isNotBlank() }
+            val productionList = dto.productionCompanies
+                ?.mapNotNull { it.name?.takeIf { n -> n.isNotBlank() } }
+                ?.take(3)
+                ?: emptyList()
+            val countryName = dto.productionCountries
+                ?.mapNotNull { it.name?.takeIf { n -> n.isNotBlank() } }
+                ?.firstOrNull()
+                ?: dto.originCountry?.firstOrNull()
+            val imdbId = dto.externalIds?.imdbId?.takeIf { it.startsWith("tt") }
+            val logoPath = dto.images?.logos
+                ?.filter { !it.filePath.isNullOrBlank() && (it.iso6391 == "en" || it.iso6391 == null) }
+                ?.sortedWith(compareByDescending<com.nate.core.data.api.TmdbLogoDto> { it.iso6391 == "en" }.thenByDescending { it.voteAverage ?: 0.0 })
+                ?.firstOrNull()
+                ?.filePath
+                ?.let { "https://image.tmdb.org/t/p/w500$it" }
+            val trailerKey = dto.videos?.results
+                ?.filter { it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank() }
+                ?.sortedWith(
+                    compareByDescending<com.nate.core.data.api.TmdbVideoItemDto> { it.type.equals("Trailer", ignoreCase = true) }
+                        .thenByDescending { it.official == true }
+                )
+                ?.firstOrNull()
+                ?.key
+
+            com.nate.core.domain.model.MediaDetail(
+                mediaItem = mediaItem,
+                numberOfSeasons = dto.numberOfSeasons ?: seasonsInfo.size,
+                numberOfEpisodes = dto.numberOfEpisodes ?: 0,
+                genres = dto.genres?.map { it.name } ?: emptyList(),
+                runtime = mediaItem.runtime,
+                tagline = dto.tagline,
+                seasons = seasonsInfo,
+                similar = similar,
+                cast = castList,
+                production = productionList,
+                country = countryName,
+                imdbId = imdbId,
+                logoPath = logoPath,
+                trailerKey = trailerKey,
+                director = directorName
+            )
         } catch (_: Exception) {
             val baseItem = getMediaDetail(type, tmdbId)
             com.nate.core.domain.model.MediaDetail(
@@ -292,6 +335,34 @@ class MediaRepositoryImpl @Inject constructor(
                 seasons = emptyList(),
                 similar = emptyList()
             )
+        }
+    }
+
+    override suspend fun getWatchProviders(
+        type: String,
+        tmdbId: String
+    ): List<com.nate.core.domain.model.WatchProviderInfo> = withContext(Dispatchers.IO) {
+        try {
+            val resp = if (type == "tv") {
+                apiService.getTvWatchProviders(tmdbId)
+            } else {
+                apiService.getMovieWatchProviders(tmdbId)
+            }
+            val localeCountry = java.util.Locale.getDefault().country.uppercase().ifBlank { "US" }
+            val region = resp.results?.get(localeCountry) ?: resp.results?.get("US") ?: return@withContext emptyList()
+            buildList {
+                region.free?.forEach {
+                    add(com.nate.core.domain.model.WatchProviderInfo(it.providerId, it.providerName ?: "Free", it.logoPath?.let { p -> "https://image.tmdb.org/t/p/w92$p" }, "free"))
+                }
+                region.ads?.forEach {
+                    add(com.nate.core.domain.model.WatchProviderInfo(it.providerId, it.providerName ?: "Free w/ Ads", it.logoPath?.let { p -> "https://image.tmdb.org/t/p/w92$p" }, "ads"))
+                }
+                region.flatrate?.forEach {
+                    add(com.nate.core.domain.model.WatchProviderInfo(it.providerId, it.providerName ?: "Stream", it.logoPath?.let { p -> "https://image.tmdb.org/t/p/w92$p" }, "flatrate"))
+                }
+            }.distinctBy { it.providerId }.take(6)
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
@@ -441,6 +512,12 @@ class MediaRepositoryImpl @Inject constructor(
     }
 
     // Local Playback Resume
+    override fun getAllPlaybackResumes(): Flow<List<PlaybackResume>> {
+        return playbackResumeDao.getAllPlaybackResumes().map { entities ->
+            entities.map { it.toDomain() }
+        }.flowOn(Dispatchers.IO)
+    }
+
     override suspend fun getPlaybackResume(
         tmdbId: String,
         season: Int,

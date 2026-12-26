@@ -14,6 +14,16 @@ data class SubtitleCue(
     val text: String
 )
 
+data class ThumbnailCue(
+    val startMs: Long,
+    val endMs: Long,
+    val imageUrl: String,
+    val x: Int = 0,
+    val y: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0
+)
+
 object SubtitleParser {
 
     private val TIME_RANGE_REGEX = Regex(
@@ -21,6 +31,7 @@ object SubtitleParser {
     )
     private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
     private val ASS_TAG_REGEX = Regex("""\{[^}]*\}""")
+    private val XYWH_REGEX = Regex("""#xywh=(\d+),(\d+),(\d+),(\d+)""", RegexOption.IGNORE_CASE)
 
     @OptIn(UnstableApi::class)
     fun toSubtitleConfiguration(subtitle: SubtitleLink): MediaItem.SubtitleConfiguration? {
@@ -114,9 +125,65 @@ object SubtitleParser {
     }
 
     /**
-     * Finds the active cue text at [positionMs] (apply sync offset before calling:
-     * adjustedPos = currentPositionMs - subtitleDelayMs).
+     * Parses WebVTT scrub-preview sprite sheets (e.g. `thumbnails.vtt` with `#xywh=x,y,w,h`).
      */
+    fun parseThumbnailVtt(rawContent: String, baseVttUrl: String): List<ThumbnailCue> {
+        if (rawContent.isBlank()) return emptyList()
+        val baseDir = baseVttUrl.substringBefore("?").substringBeforeLast("/", "")
+        val normalized = rawContent.removePrefix("\uFEFF").replace("\r\n", "\n").replace("\r", "\n")
+        val cues = mutableListOf<ThumbnailCue>()
+        val blocks = normalized.split(Regex("\n{2,}"))
+
+        for (block in blocks) {
+            val lines = block.lines().map { it.trim() }.filter { it.isNotBlank() }
+            if (lines.isEmpty() || lines.first().startsWith("WEBVTT", ignoreCase = true)) continue
+            val timeIdx = lines.indexOfFirst { TIME_RANGE_REGEX.containsMatchIn(it) }
+            if (timeIdx == -1 || timeIdx >= lines.lastIndex) continue
+            val m = TIME_RANGE_REGEX.find(lines[timeIdx]) ?: continue
+            val startMs = parseTimestampMs(m.groupValues[1], m.groupValues[2], m.groupValues[3], m.groupValues[4])
+            val endMs = parseTimestampMs(m.groupValues[5], m.groupValues[6], m.groupValues[7], m.groupValues[8])
+            val target = lines[timeIdx + 1]
+            val xywhMatch = XYWH_REGEX.find(target)
+            val rawImg = target.substringBefore("#").trim()
+            if (rawImg.isEmpty()) continue
+            val fullUrl = when {
+                rawImg.startsWith("http://") || rawImg.startsWith("https://") -> rawImg
+                rawImg.startsWith("//") -> "https:$rawImg"
+                baseDir.isNotEmpty() -> "$baseDir/$rawImg"
+                else -> rawImg
+            }
+            cues.add(
+                ThumbnailCue(
+                    startMs = startMs,
+                    endMs = endMs,
+                    imageUrl = fullUrl,
+                    x = xywhMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0,
+                    y = xywhMatch?.groupValues?.get(2)?.toIntOrNull() ?: 0,
+                    width = xywhMatch?.groupValues?.get(3)?.toIntOrNull() ?: 0,
+                    height = xywhMatch?.groupValues?.get(4)?.toIntOrNull() ?: 0
+                )
+            )
+        }
+        return cues.sortedBy { it.startMs }
+    }
+
+    fun findActiveThumbnail(cues: List<ThumbnailCue>, positionMs: Long): ThumbnailCue? {
+        if (cues.isEmpty() || positionMs < 0L) return null
+        var low = 0
+        var high = cues.lastIndex
+        var candidate = -1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (cues[mid].startMs <= positionMs) {
+                candidate = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return cues.getOrNull(candidate)?.takeIf { positionMs <= it.endMs }
+    }
+
     fun findActiveCueText(cues: List<SubtitleCue>, positionMs: Long): String? {
         if (cues.isEmpty() || positionMs < 0L) return null
 
@@ -136,7 +203,6 @@ object SubtitleParser {
 
         if (candidate == -1) return null
 
-        // Collect overlapping cues near the matched start time
         val active = mutableListOf<String>()
         var idx = candidate
         while (idx >= 0 && cues[idx].endMs >= positionMs) {

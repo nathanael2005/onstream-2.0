@@ -95,9 +95,18 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.datasource.cache.CacheDataSource
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.LoudnessEnhancer
+import android.os.Build
+import android.view.Surface
+import android.view.SurfaceView
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.nate.core.data.player.MediaCacheHolder
+import com.nate.core.data.player.StreamCache
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -150,12 +159,18 @@ fun PlayerScreen(
     val externalSubtitles by viewModel.externalSubtitles.collectAsState()
     val activeExternalSubtitleUrl by viewModel.activeExternalSubtitleUrl.collectAsState()
     val activeSubtitleCues by viewModel.activeSubtitleCues.collectAsState()
+    val thumbnailCues by viewModel.thumbnailCues.collectAsState()
     val subtitlesEnabled by viewModel.subtitlesEnabled.collectAsState()
     val playerSettings by viewModel.playerSettings.collectAsState()
     val extractorWebView by viewModel.extractorWebView.collectAsState()
     val palette = LocalAccentPalette.current
 
     var showWebInspector by remember { mutableStateOf(false) }
+    var showNerdStats by remember { mutableStateOf(false) }
+    var upNextDismissedForEp by remember(tmdbId, season, episode) { mutableStateOf(false) }
+    var videoResolutionLabel by remember(tmdbId, season, episode) { mutableStateOf("") }
+    var videoCodecLabel by remember(tmdbId, season, episode) { mutableStateOf("") }
+    var videoFps by remember(tmdbId, season, episode) { mutableStateOf(0f) }
     var showControls by remember { mutableStateOf(true) }
     var currentPositionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -180,7 +195,9 @@ fun PlayerScreen(
     var showAudioDialog by remember { mutableStateOf(false) }
     var showServerDialog by remember { mutableStateOf(false) }
     var showEpisodesDialog by remember { mutableStateOf(false) }
-    var currentQuality by remember { mutableStateOf("Auto (Best)") }
+    var currentQuality by remember(playerSettings.preferredQuality) {
+        mutableStateOf(playerSettings.preferredQuality)
+    }
 
     val isAnyDialogOpen = showSettingsDialog || showQualityDialog || showSubtitleDialog ||
             showAudioDialog || showServerDialog || showEpisodesDialog
@@ -431,6 +448,9 @@ fun PlayerScreen(
                                 onOpenAudioTracks = {},
                                 onToggleSpeed = { viewModel.togglePlaybackSpeed() },
                                 onToggleAspectRatio = { viewModel.toggleAspectRatio() },
+                                onCycleAudioMode = { viewModel.cycleAudioMode() },
+                                onToggleFrameRateMatch = { viewModel.toggleFrameRateMatch() },
+                                onToggleNerdStats = { showNerdStats = !showNerdStats },
                                 onToggleAutoSubtitles = { viewModel.toggleAutoEnableSubtitles() },
                                 onCycleSubtitleColor = { viewModel.cycleSubtitleColor() },
                                 onCycleSubtitleSize = { viewModel.cycleSubtitleSize() },
@@ -506,61 +526,15 @@ fun PlayerScreen(
                 val readyState = state
 
                 val okHttpClient = remember(readyState.activeStream.url) {
-                    val bootstrap = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).build()
-                    val dohDns = try {
-                        DnsOverHttps.Builder()
-                            .client(bootstrap)
-                            .url("https://dns.google/dns-query".toHttpUrl())
-                            .bootstrapDnsHosts(
-                                listOf(
-                                    InetAddress.getByName("8.8.8.8"),
-                                    InetAddress.getByName("8.8.4.4")
-                                )
-                            )
-                            .build()
-                    } catch (_: Exception) {
-                        null
-                    }
-
-                    val hybridDns = object : Dns {
-                        override fun lookup(hostname: String): List<InetAddress> {
-                            return try {
-                                Dns.SYSTEM.lookup(hostname)
-                            } catch (e: Exception) {
-                                dohDns?.lookup(hostname) ?: throw e
-                            }
-                        }
-                    }
-
-                    val trustAllCerts = arrayOf<javax.net.ssl.TrustManager>(
-                        object : javax.net.ssl.X509TrustManager {
-                            override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>?, authType: String?) {}
-                            override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>?, authType: String?) {}
-                            override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
-                        }
-                    )
-                    val sslSocketFactory = try {
-                        val sslContext = javax.net.ssl.SSLContext.getInstance("SSL")
-                        sslContext.init(null, trustAllCerts, java.security.SecureRandom())
-                        sslContext.socketFactory
-                    } catch (_: Exception) {
-                        null
-                    }
-
                     val staticpRegex = Regex(
                         "/staticp/([0-9a-f]{32})/[0-9a-f]{32}/[A-Za-z0-9_-]{22}-([0-9a-f]{1,10})\\.jpg(?:$|\\?|#)",
                         RegexOption.IGNORE_CASE
                     )
 
-                    OkHttpClient.Builder()
-                        .apply {
-                            dns(hybridDns)
-                            if (sslSocketFactory != null) {
-                                sslSocketFactory(sslSocketFactory, trustAllCerts[0] as javax.net.ssl.X509TrustManager)
-                                hostnameVerifier { _, _ -> true }
-                            }
-                        }
-                        .connectTimeout(15, TimeUnit.SECONDS)
+                    // Reuse shared Hilt OkHttp pool + CachedHybridDns with STRICT default TLS!
+                    // (Eliminates rebuilding OkHttp/DoH per stream and fixes trustAllCerts vulnerability)
+                    viewModel.sharedBaseClient.newBuilder()
+                        .connectTimeout(12, TimeUnit.SECONDS)
                         .readTimeout(15, TimeUnit.SECONDS)
                         .followRedirects(true)
                         .followSslRedirects(true)
@@ -569,7 +543,25 @@ fun PlayerScreen(
                             val url = request.url.toString()
                             val lower = url.lowercase()
 
-                            // If it's a subtitle file, strip restrictive Referer/Origin headers that trigger CloudFront 403
+                            // Serve already-validated manifest from StreamCache to skip duplicate HTTP download!
+                            val cachedManifest = StreamCache.consumeManifest(url)
+                            if (cachedManifest != null) {
+                                val (bodyText, contentType) = cachedManifest
+                                return@addInterceptor okhttp3.Response.Builder()
+                                    .request(request)
+                                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                                    .code(200)
+                                    .message("OK (StreamCache)")
+                                    .body(
+                                        okhttp3.ResponseBody.create(
+                                            contentType.toMediaTypeOrNull(),
+                                            bodyText
+                                        )
+                                    )
+                                    .build()
+                            }
+
+                            // Strip restrictive Referer/Origin headers on subtitle files (avoids CloudFront 403)
                             val effectiveReq = if (lower.contains(".srt") || lower.contains(".vtt") || lower.contains("subtitle") || lower.contains("/captions/")) {
                                 request.newBuilder()
                                     .removeHeader("Referer")
@@ -584,7 +576,7 @@ fun PlayerScreen(
 
                             val response = chain.proceed(effectiveReq)
 
-                            // Strip JPEG photo prefix off VidSrc /plp/ (/staticp/*.jpg) MPEG-TS segments if ever reached directly
+                            // Strip JPEG photo prefix off VidSrc /plp/ (/staticp/*.jpg) MPEG-TS segments if reached directly
                             val match = staticpRegex.find(url)
                             val body = response.body
                             val rangeHeader = effectiveReq.header("Range")
@@ -612,7 +604,7 @@ fun PlayerScreen(
                 val exoPlayer = remember(readyState.activeStream.url) {
                     val headers = readyState.activeStream.headers ?: emptyMap()
                     val userAgent = headers["User-Agent"] ?: headers["user-agent"]
-                        ?: "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36"
+                        ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
                     val okHttpDataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
                         .setUserAgent(userAgent)
@@ -621,18 +613,36 @@ fun PlayerScreen(
                         okHttpDataSourceFactory.setDefaultRequestProperties(headers)
                     }
 
-                    val dataSourceFactory = DefaultDataSource.Factory(context, okHttpDataSourceFactory)
-                    val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+                    val simpleCache = MediaCacheHolder.getCache(context)
+                    val upstreamFactory = DefaultDataSource.Factory(context, okHttpDataSourceFactory)
+                    val mediaDataSourceFactory = if (simpleCache != null) {
+                        CacheDataSource.Factory()
+                            .setCache(simpleCache)
+                            .setUpstreamDataSourceFactory(upstreamFactory)
+                            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    } else {
+                        upstreamFactory
+                    }
 
-                    // Tuned buffer & initial bandwidth estimate for crisp 1080p HD on 1GB RAM Android TV
+                    val isHls = readyState.activeStream.url.contains(".m3u8", ignoreCase = true) ||
+                        readyState.activeStream.format.equals("hls", ignoreCase = true) ||
+                        Regex("/pl[aip]?/[A-Za-z0-9_-]{30,180}").containsMatchIn(readyState.activeStream.url)
+                    val mediaSourceFactory = if (isHls) {
+                        HlsMediaSource.Factory(mediaDataSourceFactory)
+                            .setAllowChunklessPreparation(true) // Faster HLS first-frame startup!
+                    } else {
+                        DefaultMediaSourceFactory(mediaDataSourceFactory)
+                    }
+
+                    // Tuned for instant 1s first-frame start while staying safe on 1GB RAM Android TV
                     val loadControl = DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(12000, 30000, 2000, 3500)
+                        .setBufferDurationsMs(12000, 30000, 1000, 2500)
                         .setPrioritizeTimeOverSizeThresholds(true)
                         .setBackBuffer(5000, true)
                         .build()
 
                     val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
-                        .setInitialBitrateEstimate(10_000_000L) // Start in HD (10 Mbps) instead of 360p/480p
+                        .setInitialBitrateEstimate(viewModel.networkMonitor.estimatedInitialBitrateBps())
                         .build()
 
                     val trackSelector = DefaultTrackSelector(context).apply {
@@ -677,22 +687,47 @@ fun PlayerScreen(
                     }
                 }
 
-                // Gentle LoudnessEnhancer to lift quiet/muffled movie audio on TV speakers
-                DisposableEffect(exoPlayer) {
+                // Adaptive Audio Mastering (Cinema / Dialogue Boost / Night Mode)
+                // Uses DynamicsProcessing on API 28+ with graceful LoudnessEnhancer fallback.
+                DisposableEffect(exoPlayer, playerSettings.audioMode) {
                     var enhancer: LoudnessEnhancer? = null
+                    var dynamics: DynamicsProcessing? = null
                     try {
                         val sessionId = exoPlayer.audioSessionId
                         if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
-                            enhancer = LoudnessEnhancer(sessionId).apply {
-                                setTargetGain(350) // +3.5 dB subtle clarity boost without clipping
-                                enabled = true
+                            when (playerSettings.audioMode) {
+                                "Cinema" -> {
+                                    // Clean flat cinema passthrough (no dynamic boost)
+                                }
+                                "Night Mode" -> {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                        val cfg = DynamicsProcessing.Config.Builder(
+                                            DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                                            1, true, 0, true, 2, false, 0, true
+                                        ).build()
+                                        dynamics = DynamicsProcessing(0, sessionId, cfg).apply {
+                                            setInputGainAllChannelsTo(2.0f)
+                                            enabled = true
+                                        }
+                                    } else {
+                                        enhancer = LoudnessEnhancer(sessionId).apply {
+                                            setTargetGain(250)
+                                            enabled = true
+                                        }
+                                    }
+                                }
+                                else -> { // "Dialogue Boost"
+                                    enhancer = LoudnessEnhancer(sessionId).apply {
+                                        setTargetGain(450)
+                                        enabled = true
+                                    }
+                                }
                             }
                         }
                     } catch (_: Exception) {}
                     onDispose {
-                        try {
-                            enhancer?.release()
-                        } catch (_: Exception) {}
+                        try { dynamics?.release() } catch (_: Exception) {}
+                        try { enhancer?.release() } catch (_: Exception) {}
                     }
                 }
 
@@ -768,6 +803,12 @@ fun PlayerScreen(
                             }
                         }
 
+                        override fun onVideoSizeChanged(videoSize: VideoSize) {
+                            if (videoSize.width > 0 && videoSize.height > 0) {
+                                videoResolutionLabel = "${videoSize.width}×${videoSize.height}"
+                            }
+                        }
+
                         override fun onTracksChanged(tracks: Tracks) {
                             val subTracks = mutableListOf<SubtitleTrack>()
                             val audTracks = mutableListOf<AudioTrack>()
@@ -781,6 +822,10 @@ fun PlayerScreen(
 
                                     val format = group.getTrackFormat(i)
                                     val isSelected = group.isTrackSelected(i)
+                                    if (type == C.TRACK_TYPE_VIDEO && isSelected) {
+                                        if (format.frameRate > 0f) videoFps = format.frameRate
+                                        videoCodecLabel = format.sampleMimeType?.substringAfter("/")?.uppercase() ?: ""
+                                    }
 
                                     if (type == C.TRACK_TYPE_TEXT) {
                                         val label = format.label ?: format.language ?: "Subtitle ${subTracks.size + 1}"
@@ -870,7 +915,8 @@ fun PlayerScreen(
                                 AppLogger.player("Token expired during playback at ${currentPos}ms. Refreshing token...")
                                 viewModel.recoverExpiredToken(currentPos, context)
                             } else {
-                                AppLogger.player("⚠️ Stream failed on startup (${error.message}). Advancing to next provider...")
+                                AppLogger.player("⚠️ Stream failed on startup (${error.message}). Invalidating cache & advancing...")
+                                viewModel.invalidateCachedStream()
                                 val next = viewModel.moveToNextStream()
                                 if (next == null) {
                                     viewModel.advanceToNextProvider()
@@ -1130,6 +1176,36 @@ fun PlayerScreen(
                                         performSeekBy(10_000L)
                                         return@onPreviewKeyEvent true
                                     }
+                                    KeyEvent.KEYCODE_INFO -> {
+                                        showNerdStats = !showNerdStats
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    KeyEvent.KEYCODE_CAPTIONS -> {
+                                        if (subtitlesEnabled) viewModel.disableSubtitles() else viewModel.toggleAutoEnableSubtitles()
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    KeyEvent.KEYCODE_CHANNEL_UP -> {
+                                        if (isTvMedia) {
+                                            viewModel.loadNextEpisode(context)
+                                            return@onPreviewKeyEvent true
+                                        }
+                                    }
+                                    KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                                        if (isTvMedia) {
+                                            viewModel.loadPreviousEpisode(context)
+                                            return@onPreviewKeyEvent true
+                                        }
+                                    }
+                                    in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
+                                        if (!showControls && exoPlayer.duration > 0L) {
+                                            val digit = keyCode - KeyEvent.KEYCODE_0
+                                            val pct = digit / 10f
+                                            val target = (exoPlayer.duration * pct).toLong()
+                                            val delta = target - exoPlayer.currentPosition
+                                            performSeekBy(delta, "⏩ ${digit * 10}% ")
+                                            return@onPreviewKeyEvent true
+                                        }
+                                    }
                                 }
 
                                 // When controls are HIDDEN: Left/Right seek continuously without opening full overlay!
@@ -1219,6 +1295,18 @@ fun PlayerScreen(
                                 "Fill" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                                 "Zoom" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                 else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            }
+                            // Match Content Frame Rate (API 30+) eliminates 24fps->60Hz judder on Android TV!
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                                playerSettings.frameRateMatchEnabled &&
+                                videoFps in 20f..65f
+                            ) {
+                                runCatching {
+                                    (playerView.videoSurfaceView as? SurfaceView)?.holder?.surface?.setFrameRate(
+                                        videoFps,
+                                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                                    )
+                                }
                             }
                         },
                         onRelease = { playerView ->
@@ -1324,33 +1412,90 @@ fun PlayerScreen(
                         )
                     }
 
-                    // Up Next Episode Countdown Pill (last 18s of TV episode)
+                    // Live Nerd Stats HUD (toggle with KEYCODE_INFO or Settings)
+                    if (showNerdStats) {
+                        val bufferedSec = ((exoPlayer.bufferedPosition - currentPositionMs).coerceAtLeast(0L)) / 1000L
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 84.dp, end = 28.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xDD0B0D12))
+                                .border(1.dp, palette.accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text("STREAM STATS", color = palette.accent, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                            Text("Source: ${readyState.activeStream.serverName} (${readyState.activeStream.format})", color = Color.White, fontSize = 11.sp)
+                            if (videoResolutionLabel.isNotBlank()) {
+                                val fpsStr = if (videoFps > 0f) " • ${String.format("%.2f", videoFps)} fps" else ""
+                                Text("Video: $videoResolutionLabel $videoCodecLabel$fpsStr", color = Color(0xFFD1D5DB), fontSize = 11.sp)
+                            }
+                            Text("Buffer: ${bufferedSec}s • Speed: ${playbackSpeed}x • Audio: ${playerSettings.audioMode}", color = Color(0xFFD1D5DB), fontSize = 11.sp)
+                        }
+                    }
+
+                    // Interactive Up Next Episode Card (last 18s of TV episode — Play Now or Cancel!)
                     val remainingMs = durationMs - currentPositionMs
-                    if (isTvMedia && !showControls && durationMs > 60_000L && remainingMs in 1_000L..18_000L) {
+                    if (isTvMedia && !showControls && !upNextDismissedForEp && durationMs > 60_000L && remainingMs in 1_000L..18_000L) {
                         val nextEp = availableEpisodes
                             .sortedBy { it.episodeNumber }
                             .firstOrNull { it.episodeNumber > (episode ?: 1) }
-                        val upNextText = if (nextEp != null) {
-                            "Up Next in ${remainingMs / 1000}s • E${nextEp.episodeNumber}: ${nextEp.name}"
+                        val upNextTitle = if (nextEp != null) {
+                            "E${nextEp.episodeNumber}: ${nextEp.name}"
                         } else {
-                            "Next Season in ${remainingMs / 1000}s"
+                            "Next Season Premiere"
                         }
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(end = 36.dp, bottom = 36.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.railSurface.copy(alpha = 0.92f))
-                                .border(1.5.dp, palette.accent, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.railSurface.copy(alpha = 0.96f))
+                                .border(1.5.dp, palette.accent, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = upNextText,
+                                text = "UP NEXT IN ${remainingMs / 1000}s",
+                                color = palette.accent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 1.sp
+                            )
+                            Text(
+                                text = upNextTitle,
                                 color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = { viewModel.loadNextEpisode(context) },
+                                    colors = ButtonDefaults.colors(
+                                        containerColor = palette.accent,
+                                        focusedContainerColor = Color.White,
+                                        contentColor = palette.onAccent,
+                                        focusedContentColor = Color.Black
+                                    ),
+                                    shape = ButtonDefaults.shape(RoundedCornerShape(6.dp))
+                                ) {
+                                    Text("Play Now", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Button(
+                                    onClick = { upNextDismissedForEp = true },
+                                    colors = ButtonDefaults.colors(
+                                        containerColor = Color.White.copy(alpha = 0.14f),
+                                        focusedContainerColor = palette.accent,
+                                        contentColor = Color.White,
+                                        focusedContentColor = palette.onAccent
+                                    ),
+                                    shape = ButtonDefaults.shape(RoundedCornerShape(6.dp))
+                                ) {
+                                    Text("Cancel", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                         }
                     }
 
@@ -1373,7 +1518,10 @@ fun PlayerScreen(
                             actions = playbackActions,
                             onScrubBy = { deltaMs -> performSeekBy(deltaMs) },
                             onInteraction = { userActivityTrigger++ },
-                            controlsFocusRequester = controlsFocusRequester
+                            controlsFocusRequester = controlsFocusRequester,
+                            qualityBadge = videoResolutionLabel.ifBlank { currentQuality },
+                            serverBadge = readyState.activeStream.serverName,
+                            thumbnailCues = thumbnailCues
                         )
                     }
                 }
@@ -1389,6 +1537,9 @@ fun PlayerScreen(
                         onOpenAudioTracks = { playbackActions.onOpenAudioTracks() },
                         onToggleSpeed = { playbackActions.onToggleSpeed() },
                         onToggleAspectRatio = { playbackActions.onToggleAspectRatio() },
+                        onCycleAudioMode = { viewModel.cycleAudioMode() },
+                        onToggleFrameRateMatch = { viewModel.toggleFrameRateMatch() },
+                        onToggleNerdStats = { showNerdStats = !showNerdStats },
                         onToggleAutoSubtitles = { viewModel.toggleAutoEnableSubtitles() },
                         onCycleSubtitleColor = { viewModel.cycleSubtitleColor() },
                         onCycleSubtitleSize = { viewModel.cycleSubtitleSize() },
@@ -1404,6 +1555,7 @@ fun PlayerScreen(
                         availableTracks = dynamicVideoTracks,
                         onSelectQuality = { quality ->
                             currentQuality = quality
+                            viewModel.updatePreferredQuality(quality)
                             applyQualityLock(exoPlayer, quality)
                             AppLogger.player("Quality locked to: $quality")
                             showQualityDialog = false
@@ -1607,8 +1759,8 @@ fun PlayerScreen(
                                             )
                                         },
                                         colors = ButtonDefaults.colors(
-                                            containerColor = ThemeTokens.FocusGold,
-                                            contentColor = Color.Black
+                                            containerColor = palette.accent,
+                                            contentColor = palette.onAccent
                                         ),
                                         shape = ButtonDefaults.shape(RoundedCornerShape(8.dp))
                                     ) {

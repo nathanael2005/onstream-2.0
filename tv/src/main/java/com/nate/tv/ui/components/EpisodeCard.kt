@@ -60,13 +60,12 @@ fun EpisodeCard(
     Column(
         modifier = modifier
             .width(220.dp)
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
             .graphicsLayer {
                 scaleX = if (isFocused) 1.06f else 1.0f
                 scaleY = if (isFocused) 1.06f else 1.0f
             }
             .clickable(onClick = onClick)
-            .focusable()
     ) {
         Box(
             modifier = Modifier

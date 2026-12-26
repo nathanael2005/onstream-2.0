@@ -53,6 +53,9 @@ fun SettingsDialog(
     onOpenAudioTracks: () -> Unit,
     onToggleSpeed: () -> Unit,
     onToggleAspectRatio: () -> Unit,
+    onCycleAudioMode: () -> Unit = {},
+    onToggleFrameRateMatch: () -> Unit = {},
+    onToggleNerdStats: () -> Unit = {},
     onToggleAutoSubtitles: () -> Unit,
     onCycleSubtitleColor: () -> Unit,
     onCycleSubtitleSize: () -> Unit,
@@ -162,6 +165,27 @@ fun SettingsDialog(
                     label = "Aspect Ratio",
                     value = aspectRatioMode,
                     onClick = onToggleAspectRatio
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsRow(
+                    label = "Audio Mastering",
+                    value = playerSettings.audioMode,
+                    onClick = onCycleAudioMode
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsRow(
+                    label = "Match Content Frame Rate (24p)",
+                    value = if (playerSettings.frameRateMatchEnabled) "On" else "Off",
+                    onClick = onToggleFrameRateMatch
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsRow(
+                    label = "Stream Stats HUD (INFO key)",
+                    value = "Toggle",
+                    onClick = {
+                        onDismiss()
+                        onToggleNerdStats()
+                    }
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))

@@ -24,7 +24,11 @@ data class PlayerSettings(
     val subtitlePosition: String = "Low",
     val subtitleBackgroundOpacity: Int = 50,
     val defaultPlaybackSpeed: Float = 1.0f,
-    val defaultAspectRatio: String = "Fit"
+    val defaultAspectRatio: String = "Fit",
+    val audioMode: String = "Dialogue Boost",
+    val frameRateMatchEnabled: Boolean = true,
+    val preferredQuality: String = "Auto (Best)",
+    val navSoundEnabled: Boolean = true
 ) {
     companion object {
         val THEME_COLORS = listOf(
@@ -37,6 +41,8 @@ data class PlayerSettings(
         val OPACITIES = listOf(0, 25, 50, 80)
         val SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
         val ASPECT_RATIOS = listOf("Fit", "Fill", "Zoom")
+        val AUDIO_MODES = listOf("Cinema", "Dialogue Boost", "Night Mode")
+        val QUALITIES = listOf("Auto (Best)", "1080p FHD", "720p HD", "480p SD")
     }
 }
 
@@ -51,6 +57,10 @@ class PlayerPreferences(private val context: Context) {
         val SUBTITLE_BG_OPACITY = intPreferencesKey("subtitle_bg_opacity")
         val DEFAULT_SPEED = floatPreferencesKey("default_playback_speed")
         val DEFAULT_ASPECT_RATIO = stringPreferencesKey("default_aspect_ratio")
+        val AUDIO_MODE = stringPreferencesKey("audio_mode")
+        val FRAME_RATE_MATCH = booleanPreferencesKey("frame_rate_match")
+        val PREFERRED_QUALITY = stringPreferencesKey("preferred_quality")
+        val NAV_SOUND_ENABLED = booleanPreferencesKey("nav_sound_enabled")
     }
 
     val settingsFlow: Flow<PlayerSettings> = context.playerPrefsDataStore.data.map { prefs ->
@@ -62,7 +72,11 @@ class PlayerPreferences(private val context: Context) {
             subtitlePosition = prefs[Keys.SUBTITLE_POSITION] ?: "Low",
             subtitleBackgroundOpacity = prefs[Keys.SUBTITLE_BG_OPACITY] ?: 50,
             defaultPlaybackSpeed = prefs[Keys.DEFAULT_SPEED] ?: 1.0f,
-            defaultAspectRatio = prefs[Keys.DEFAULT_ASPECT_RATIO] ?: "Fit"
+            defaultAspectRatio = prefs[Keys.DEFAULT_ASPECT_RATIO] ?: "Fit",
+            audioMode = prefs[Keys.AUDIO_MODE] ?: "Dialogue Boost",
+            frameRateMatchEnabled = prefs[Keys.FRAME_RATE_MATCH] ?: true,
+            preferredQuality = prefs[Keys.PREFERRED_QUALITY] ?: "Auto (Best)",
+            navSoundEnabled = prefs[Keys.NAV_SOUND_ENABLED] ?: true
         )
     }
 
@@ -76,7 +90,11 @@ class PlayerPreferences(private val context: Context) {
                 subtitlePosition = prefs[Keys.SUBTITLE_POSITION] ?: "Low",
                 subtitleBackgroundOpacity = prefs[Keys.SUBTITLE_BG_OPACITY] ?: 50,
                 defaultPlaybackSpeed = prefs[Keys.DEFAULT_SPEED] ?: 1.0f,
-                defaultAspectRatio = prefs[Keys.DEFAULT_ASPECT_RATIO] ?: "Fit"
+                defaultAspectRatio = prefs[Keys.DEFAULT_ASPECT_RATIO] ?: "Fit",
+                audioMode = prefs[Keys.AUDIO_MODE] ?: "Dialogue Boost",
+                frameRateMatchEnabled = prefs[Keys.FRAME_RATE_MATCH] ?: true,
+                preferredQuality = prefs[Keys.PREFERRED_QUALITY] ?: "Auto (Best)",
+                navSoundEnabled = prefs[Keys.NAV_SOUND_ENABLED] ?: true
             )
             val next = transform(current)
             prefs[Keys.APP_THEME_COLOR] = next.appThemeColor
@@ -87,6 +105,10 @@ class PlayerPreferences(private val context: Context) {
             prefs[Keys.SUBTITLE_BG_OPACITY] = next.subtitleBackgroundOpacity
             prefs[Keys.DEFAULT_SPEED] = next.defaultPlaybackSpeed
             prefs[Keys.DEFAULT_ASPECT_RATIO] = next.defaultAspectRatio
+            prefs[Keys.AUDIO_MODE] = next.audioMode
+            prefs[Keys.FRAME_RATE_MATCH] = next.frameRateMatchEnabled
+            prefs[Keys.PREFERRED_QUALITY] = next.preferredQuality
+            prefs[Keys.NAV_SOUND_ENABLED] = next.navSoundEnabled
         }
     }
 }
