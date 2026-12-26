@@ -86,3 +86,37 @@
    - Default ExoPlayer buffered 120 seconds (up to 150MB VRAM/RAM), risking LMK kills on 1GB Android TV sticks.
    - Tuned `DefaultLoadControl` to 15s min / 45s max buffer with `setPrioritizeTimeOverSizeThresholds(true)` and 10s back buffer.
 
+---
+
+## 6. Release & Push Workflow (Exact Steps for Future AI)
+
+Repo: `https://github.com/nathanael2005/onstream-2.0` (branch: `main`)
+
+1. **Bump Version:** In `tv/build.gradle.kts`, increment `versionCode` by 1 and update `versionName` (e.g., `versionCode = 12`, `versionName = "1.1.0"`).
+2. **Build & Unit Test (R8 enabled):**
+   ```powershell
+   .\gradlew.bat :core:testDebugUnitTest :tv:assembleRelease -x lintVitalRelease --no-daemon --console=plain
+   ```
+   - Verify `tv\build\outputs\apk\release\tv-release.apk` exists and is ~5 MB (keep `isMinifyEnabled = true` and `tv/proguard-rules.pro` intact).
+   - Verify unit test XMLs in `core\build\test-results\testDebugUnitTest\*.xml` have 0 failures/errors.
+3. **Commit & Push to `main`:**
+   ```powershell
+   git add -A
+   git commit -m "v<versionName>: <concise summary>"
+   git push "https://<GITHUB_TOKEN>@github.com/nathanael2005/onstream-2.0.git" main
+   ```
+   *(Never commit a raw GitHub token into tracked files.)*
+4. **Publish GitHub Release (required for in-app OTA updater):**
+   - Create a release via `POST https://api.github.com/repos/nathanael2005/onstream-2.0/releases` with:
+     - `tag_name`: `"v<versionName>"`
+     - `target_commitish`: `"main"`
+     - `name`: `"Nati TV v<versionName>"`
+     - `body`: **Must start with `<!-- versionCode:<N> -->`** so `AppUpdater` detects the update.
+   - Upload `tv\build\outputs\apk\release\tv-release.apk` as `NatiTV-v<versionName>.apk` to `<upload_url>?name=NatiTV-v<versionName>.apk` using **`curl.exe --http1.1 --max-time 300`** (default HTTP/2 upload times out on `uploads.github.com`).
+5. **Generate TinyURL (for Android TV Downloader app):**
+   - Upload `tv\build\outputs\apk\release\tv-release.apk` to `https://tmpfiles.org/api/v1/upload` with `curl.exe --http1.1 --max-time 180`.
+   - Convert returned `data.url` by replacing `https://tmpfiles.org/` with `https://tmpfiles.org/dl/`.
+   - Shorten that direct download URL via `https://tinyurl.com/api-create.php?url=<encoded>`.
+6. **Final Reply:** Include clickable `file:///` links, GitHub Release URL, direct APK download URL, and TinyURL.
+
+
