@@ -116,6 +116,20 @@ object ProviderHealthTracker {
 
     fun getStats(serverId: String): Stats? = statsMap[serverId]
 
+    fun getAllStats(): Map<String, Stats> = statsMap.toMap()
+
+    fun resetAll(context: Context) {
+        statsMap.clear()
+        loaded = true
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(PREF_KEY)
+                .apply()
+        }
+    }
+
     private fun persist(context: Context) {
         runCatching {
             val root = JSONObject()

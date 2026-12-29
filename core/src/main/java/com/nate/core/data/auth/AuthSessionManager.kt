@@ -30,6 +30,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+import javax.inject.Named
 import javax.inject.Singleton
 
 private val Context.authDataStore: DataStore<Preferences> by preferencesDataStore(name = "nati_auth_prefs")
@@ -56,11 +57,12 @@ sealed interface AuthResult {
 
 @Singleton
 class AuthSessionManager @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    @Named("sharedBaseClient") private val sharedBaseClient: OkHttpClient
 ) {
     companion object {
-        private const val SUPABASE_URL = "https://ymjlffqyaspdbtukssah.supabase.co"
-        private const val SUPABASE_API_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InltamxmZnF5YXNwZGJ0dWtzc2FoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTY0MDEzOTYsImV4cCI6MjA3MTk3NzM5Nn0.aFO0NDBFXl3hkiTANMqjvZHbbnGBqCo2FsEsi3tKt3g"
+        private const val SUPABASE_URL = "https://ygyzvdtpsorhdhdweovw.supabase.co"
+        private const val SUPABASE_API_KEY = "sb_publishable_yfcI2LlHgakZDrL0c8m66w_H4fv5Fp4"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 
@@ -77,7 +79,7 @@ class AuthSessionManager @Inject constructor(
     private val refreshMutex = Mutex()
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        sharedBaseClient.newBuilder()
             .protocols(listOf(Protocol.HTTP_1_1))
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)

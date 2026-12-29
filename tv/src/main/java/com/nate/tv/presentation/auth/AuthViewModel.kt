@@ -39,15 +39,11 @@ class AuthViewModel @Inject constructor(
     fun syncSessionOnLaunch() {
         viewModelScope.launch {
             val current = authSessionManager.getCurrentSession()
-            when {
-                current.isGuest -> {
-                    // Always start Guest mode completely empty and isolated
-                    repository.clearLocalUserData()
-                }
-                current.isSignedIn -> {
-                    repository.pullCloudUserData()
-                }
+            if (current.isSignedIn) {
+                repository.pullCloudUserData()
             }
+            // Note: Keep Guest Mode local watchlist/history/resumes intact across launches.
+            // Local data is only cleared when explicitly switching accounts or signing out.
         }
     }
 

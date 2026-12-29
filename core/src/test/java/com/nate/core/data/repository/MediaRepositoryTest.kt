@@ -99,8 +99,17 @@ class MediaRepositoryTest {
             }
         """.trimIndent()
 
-        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody(movieJson))
-        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody(tvJson))
+        mockWebServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                return when {
+                    request.path?.startsWith("/trending/movie") == true ->
+                        MockResponse().setResponseCode(200).setBody(movieJson)
+                    request.path?.startsWith("/trending/tv") == true ->
+                        MockResponse().setResponseCode(200).setBody(tvJson)
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
 
         val items = repository.getTrending(1)
 

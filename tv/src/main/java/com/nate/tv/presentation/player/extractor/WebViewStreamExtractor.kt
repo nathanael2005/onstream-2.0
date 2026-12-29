@@ -61,8 +61,11 @@ class WebViewStreamExtractor(
     private val extractionGeneration = AtomicInteger(0)
     private var currentAttemptIndex = 0
     private var currentCandidateStartMs = 0L
+    private var pageProgressSeen = false
     private var embedSources: List<EmbedCandidate> = emptyList()
+    private val attemptedServerIds = Collections.synchronizedSet(mutableSetOf<String>())
     private var timeoutRunnable: Runnable? = null
+    private var deadCheckRunnable: Runnable? = null
     private var nativeTapRunnable: Runnable? = null
     private var ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -77,15 +80,16 @@ class WebViewStreamExtractor(
         const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-        private const val CANDIDATE_TIMEOUT_MS = 6_000L
+        private const val DEAD_PAGE_TIMEOUT_MS = 4_500L
+        private const val CANDIDATE_TIMEOUT_MS = 9_000L
 
         @Volatile
         private var sharedBaseClient: OkHttpClient? = null
 
         fun attachSharedClient(client: OkHttpClient) {
             sharedBaseClient = client.newBuilder()
-                .connectTimeout(3, TimeUnit.SECONDS)
-                .readTimeout(4, TimeUnit.SECONDS)
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(2500, TimeUnit.MILLISECONDS)
                 .build()
         }
 
@@ -112,25 +116,9 @@ class WebViewStreamExtractor(
 
             return listOf(
                 EmbedCandidate(
-                    serverId = "vidsrc_sh",
-                    serverName = "🎬 VidSrc Core",
-                    embedUrl = if (isTv) "https://vidsrc.sh/embed/tv/$tmdbId/$s-$ep" else "https://vidsrc.sh/embed/movie/$tmdbId"
-                ),
-                EmbedCandidate(
                     serverId = "vidsrc_to",
                     serverName = "🎬 VidSrc Cinema",
                     embedUrl = if (isTv) "https://vidsrc.to/embed/tv/$tmdbId/$s/$ep" else "https://vidsrc.to/embed/movie/$tmdbId"
-                ),
-                EmbedCandidate(
-                    serverId = "vsembed_ru",
-                    serverName = "🎬 VsEmbed Mirror",
-                    embedUrl = if (isTv) "https://vsembed.ru/embed/tv/$tmdbId/$s-$ep" else "https://vsembed.ru/embed/movie/$tmdbId"
-                ),
-                EmbedCandidate(
-                    serverId = "2embed_cc",
-                    serverName = "📺 2Embed HD",
-                    embedUrl = if (isTv) "https://www.2embed.cc/embedtv/$tmdbId&s=$s&e=$ep" else "https://www.2embed.cc/embed/$tmdbId",
-                    wrapInIframe = true
                 ),
                 EmbedCandidate(
                     serverId = "vidlink_pro",
@@ -138,9 +126,20 @@ class WebViewStreamExtractor(
                     embedUrl = if (isTv) "https://vidlink.pro/tv/$tmdbId/$s/$ep" else "https://vidlink.pro/movie/$tmdbId"
                 ),
                 EmbedCandidate(
+                    serverId = "vsembed_ru",
+                    serverName = "🎬 VsEmbed Mirror",
+                    embedUrl = if (isTv) "https://vsembed.ru/embed/tv/$tmdbId/$s-$ep" else "https://vsembed.ru/embed/movie/$tmdbId"
+                ),
+                EmbedCandidate(
                     serverId = "vidfast_vc",
                     serverName = "⚡ VidFast HD",
                     embedUrl = if (isTv) "https://vidfast.vc/tv/$tmdbId/$s/$ep" else "https://vidfast.vc/movie/$tmdbId"
+                ),
+                EmbedCandidate(
+                    serverId = "2embed_cc",
+                    serverName = "📺 2Embed HD",
+                    embedUrl = if (isTv) "https://www.2embed.cc/embedtv/$tmdbId&s=$s&e=$ep" else "https://www.2embed.cc/embed/$tmdbId",
+                    wrapInIframe = true
                 ),
                 EmbedCandidate(
                     serverId = "vidnest_fun",
@@ -166,6 +165,11 @@ class WebViewStreamExtractor(
                     serverId = "cinemaos_tech",
                     serverName = "💎 CinemaOS",
                     embedUrl = if (isTv) "https://cinemaos.tech/player/$tmdbId/$s/$ep" else "https://cinemaos.tech/player/$tmdbId"
+                ),
+                EmbedCandidate(
+                    serverId = "vidsrc_sh",
+                    serverName = "🎬 VidSrc Core",
+                    embedUrl = if (isTv) "https://vidsrc.sh/embed/tv/$tmdbId/$s-$ep" else "https://vidsrc.sh/embed/movie/$tmdbId"
                 )
             )
         }
@@ -191,7 +195,8 @@ class WebViewStreamExtractor(
 
     fun startExtractionWithCandidates(
         candidates: List<EmbedCandidate>,
-        startIndex: Int = 0
+        startIndex: Int = 0,
+        excludedServerIds: Set<String> = emptySet()
     ) {
         val ordered = if (startIndex == 0) {
             ProviderHealthTracker.rankCandidates(context, candidates) { it.serverId }
@@ -202,7 +207,10 @@ class WebViewStreamExtractor(
         isExtracted.set(false)
         isAdvancing.set(false)
         extractionGeneration.incrementAndGet()
-        currentAttemptIndex = startIndex.coerceIn(0, (ordered.size - 1).coerceAtLeast(0))
+        attemptedServerIds.clear()
+        attemptedServerIds.addAll(excludedServerIds)
+        val requestedIdx = startIndex.coerceIn(0, (ordered.size - 1).coerceAtLeast(0))
+        currentAttemptIndex = findNextUntriedIndex(requestedIdx, inclusive = true) ?: requestedIdx
         previewThumbnailsUrl = null
         interceptedSubtitles.clear()
         interceptedSubtitleUrls.clear()
@@ -216,18 +224,33 @@ class WebViewStreamExtractor(
         }
     }
 
+    private fun findNextUntriedIndex(startIdx: Int, inclusive: Boolean): Int? {
+        if (embedSources.isEmpty()) return null
+        val size = embedSources.size
+        val offsetStart = if (inclusive) 0 else 1
+        for (offset in offsetStart until size) {
+            val idx = (startIdx + offset) % size
+            if (!attemptedServerIds.contains(embedSources[idx].serverId)) {
+                return idx
+            }
+        }
+        return null
+    }
+
     fun startCandidateByServerId(serverId: String) {
         val idx = embedSources.indexOfFirst { it.serverId == serverId }
         if (idx == -1) return
         mainHandler.post {
             stopPeriodicNativeTaps()
             timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            deadCheckRunnable?.let { mainHandler.removeCallbacks(it) }
             isExtracted.set(false)
             isAdvancing.set(false)
             extractionGeneration.incrementAndGet()
             interceptedSubtitles.clear()
             interceptedSubtitleUrls.clear()
             attemptedCandidateUrls.clear()
+            attemptedServerIds.remove(serverId)
             currentAttemptIndex = idx
             initHeadlessWebView()
             tryNextCandidate()
@@ -334,6 +357,9 @@ class WebViewStreamExtractor(
                 }
 
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    if (newProgress >= 35) {
+                        pageProgressSeen = true
+                    }
                     if (newProgress == 100) {
                         AppLogger.web("📄 Page DOM 100% loaded")
                     }
@@ -579,15 +605,24 @@ class WebViewStreamExtractor(
                     val errDesc = error?.description ?: "Connection failure"
                     val errCode = error?.errorCode ?: 0
                     if (errCode == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE) {
-                        AppLogger.web("Ignored non-fatal SSL error for ${request.url}")
+                        val failedCandidate = embedSources.getOrNull(currentAttemptIndex)
+                        if (failedCandidate != null) {
+                            ProviderHealthTracker.recordFailure(context, failedCandidate.serverId, "SSL")
+                        }
+                        AppLogger.stream("🚫 SSL handshake failed for ${request.url}. Quarantining & advancing immediately...")
+                        mainHandler.post {
+                            if (gen == extractionGeneration.get() && !isExtracted.get()) {
+                                advanceToNextCandidate()
+                            }
+                        }
                         return
                     }
-                    AppLogger.stream("⚠️ Main frame failed to load ($errCode: $errDesc) for ${request.url}. Advancing in 1.5s...")
+                    AppLogger.stream("⚠️ Main frame failed to load ($errCode: $errDesc) for ${request.url}. Advancing in 600ms...")
                     mainHandler.postDelayed({
                         if (gen == extractionGeneration.get() && !isExtracted.get()) {
                             advanceToNextCandidate()
                         }
-                    }, 1500)
+                    }, 600)
                 }
             }
 
@@ -673,8 +708,8 @@ class WebViewStreamExtractor(
             }
         }
         nativeTapRunnable = runnable
-        // Wait 4s before first gentle tap so auto-starting players don't get hit on an ad popunder layer
-        mainHandler.postDelayed(runnable, 4000)
+        // Start first gentle center tap at 1.8s so landing-page #bigPlay buttons trigger promptly
+        mainHandler.postDelayed(runnable, 1800)
     }
 
     private fun stopPeriodicNativeTaps() {
@@ -686,12 +721,27 @@ class WebViewStreamExtractor(
         if (isExtracted.get()) return
         val gen = extractionGeneration.get()
 
-        if (currentAttemptIndex >= embedSources.size) {
+        if (embedSources.isEmpty() || attemptedServerIds.size >= embedSources.size) {
             AppLogger.stream("All stream extraction candidates exhausted.")
             stopPeriodicNativeTaps()
+            deadCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+            timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
             resetWebViewToIdle()
             onAllExtractionsFailed()
             return
+        }
+
+        val currentCandidate = embedSources.getOrNull(currentAttemptIndex)
+        if (currentCandidate == null || attemptedServerIds.contains(currentCandidate.serverId)) {
+            val nextIdx = findNextUntriedIndex(currentAttemptIndex, inclusive = false)
+            if (nextIdx == null) {
+                AppLogger.stream("All stream extraction candidates exhausted.")
+                stopPeriodicNativeTaps()
+                resetWebViewToIdle()
+                onAllExtractionsFailed()
+                return
+            }
+            currentAttemptIndex = nextIdx
         }
 
         if (webView == null) {
@@ -699,10 +749,15 @@ class WebViewStreamExtractor(
         }
 
         val candidate = embedSources[currentAttemptIndex]
+        attemptedServerIds.add(candidate.serverId)
         currentCandidateStartMs = SystemClock.elapsedRealtime()
+        pageProgressSeen = false
         previewThumbnailsUrl = null
-        onStatusUpdate(candidate.serverName, "Resolving stream from ${candidate.serverName}...")
-        AppLogger.stream("Sniffing provider [${currentAttemptIndex + 1}/${embedSources.size}]: ${candidate.serverName} -> ${candidate.embedUrl}")
+        onStatusUpdate(
+            candidate.serverName,
+            "Trying ${candidate.serverName} (${attemptedServerIds.size}/${embedSources.size})..."
+        )
+        AppLogger.stream("Sniffing provider [${attemptedServerIds.size}/${embedSources.size}]: ${candidate.serverName} -> ${candidate.embedUrl}")
 
         try {
             val wv = webView
@@ -730,6 +785,16 @@ class WebViewStreamExtractor(
             return
         }
 
+        deadCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        deadCheckRunnable = Runnable {
+            if (gen == extractionGeneration.get() && !isExtracted.get() && !pageProgressSeen) {
+                AppLogger.stream("Candidate ${candidate.serverName} showed no load progress after ${DEAD_PAGE_TIMEOUT_MS / 1000.0}s. Skipping early...")
+                ProviderHealthTracker.recordFailure(context, candidate.serverId, "DEAD_TIMEOUT")
+                advanceToNextCandidate()
+            }
+        }
+        mainHandler.postDelayed(deadCheckRunnable!!, DEAD_PAGE_TIMEOUT_MS)
+
         timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         timeoutRunnable = Runnable {
             if (gen == extractionGeneration.get() && !isExtracted.get()) {
@@ -741,25 +806,35 @@ class WebViewStreamExtractor(
         mainHandler.postDelayed(timeoutRunnable!!, CANDIDATE_TIMEOUT_MS)
     }
 
-    fun advanceToNextCandidate() {
+    fun advanceToNextCandidate(forceAfterPlaybackFailure: Boolean = false) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { advanceToNextCandidate() }
+            mainHandler.post { advanceToNextCandidate(forceAfterPlaybackFailure) }
             return
         }
-        if (isExtracted.get()) return
+        if (forceAfterPlaybackFailure) {
+            val failedCandidate = embedSources.getOrNull(currentAttemptIndex)
+            if (failedCandidate != null) {
+                ProviderHealthTracker.recordFailure(context, failedCandidate.serverId, "PLAYBACK_ERROR")
+            }
+            isExtracted.set(false)
+            isAdvancing.set(false)
+        } else if (isExtracted.get()) {
+            return
+        }
         if (isAdvancing.getAndSet(true)) {
             AppLogger.stream("⚠️ Already advancing to next candidate, ignoring duplicate trigger")
             return
         }
         stopPeriodicNativeTaps()
         timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        deadCheckRunnable?.let { mainHandler.removeCallbacks(it) }
         extractionGeneration.incrementAndGet()
         interceptedSubtitles.clear()
         interceptedSubtitleUrls.clear()
         attemptedCandidateUrls.clear()
 
-        currentAttemptIndex++
-        if (currentAttemptIndex >= embedSources.size) {
+        val nextIdx = findNextUntriedIndex(currentAttemptIndex, inclusive = false)
+        if (nextIdx == null) {
             AppLogger.stream("All stream extraction candidates exhausted.")
             isAdvancing.set(false)
             resetWebViewToIdle()
@@ -767,8 +842,9 @@ class WebViewStreamExtractor(
             return
         }
 
+        currentAttemptIndex = nextIdx
         val candidate = embedSources[currentAttemptIndex]
-        AppLogger.player("⏭️ Advancing to candidate #${currentAttemptIndex + 1}/${embedSources.size}: ${candidate.serverName}")
+        AppLogger.player("⏭️ Advancing to untried candidate #${attemptedServerIds.size + 1}/${embedSources.size}: ${candidate.serverName}")
 
         webView?.stopLoading()
         webView?.loadUrl("about:blank")
@@ -780,7 +856,7 @@ class WebViewStreamExtractor(
             if (gen == extractionGeneration.get()) {
                 tryNextCandidate()
             }
-        }, 300)
+        }, 200)
     }
 
     fun skipCurrentCandidate() {

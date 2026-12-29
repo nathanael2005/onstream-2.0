@@ -135,6 +135,11 @@ class PlayerViewModel @Inject constructor(
     var subtitleInfo: String? = null
     var posterUrl: String? = null
     var availableEmbedServers: List<EmbedServerOption> = emptyList()
+    private val failedServerIds = mutableSetOf<String>()
+    private var lastCandidates: List<WebViewStreamExtractor.EmbedCandidate> = emptyList()
+    private var lastAppContext: Context? = null
+    private var lastIsTv: Boolean = false
+    private var lastDefaultEmbedUrl: String = ""
     private var totalSeasons: Int = 0
     private var seasonNumbers: List<Int> = emptyList()
 
@@ -183,6 +188,8 @@ class PlayerViewModel @Inject constructor(
         _subtitlesEnabled.value = _playerSettings.value.autoEnableSubtitles
         loadStartedAtMs = android.os.SystemClock.elapsedRealtime()
         cachedImdbId = null
+        failedServerIds.clear()
+        lastAppContext = context.applicationContext
 
         this.tmdbId = tmdbId
         this.mediaType = type
@@ -208,6 +215,8 @@ class PlayerViewModel @Inject constructor(
 
         val rawCandidates = WebViewStreamExtractor.buildCandidates(tmdbId, type, season, episode)
         val candidates = ProviderHealthTracker.rankCandidates(context, rawCandidates) { it.serverId }
+        lastCandidates = candidates
+        lastIsTv = isTv
         availableEmbedServers = candidates.map {
             EmbedServerOption(
                 serverId = it.serverId,
@@ -219,6 +228,7 @@ class PlayerViewModel @Inject constructor(
 
         val startServer = availableEmbedServers.getOrElse(initialServerIndex) { availableEmbedServers.first() }
         val defaultEmbedUrl = startServer.embedUrl
+        lastDefaultEmbedUrl = defaultEmbedUrl
         val cacheKey = StreamCache.buildKey(tmdbId, type, season, episode)
         AppLogger.player("loadMedia: tmdbId=$tmdbId, type=$type, season=$season, episode=$episode, resumeMs=$resumePositionMs")
 
@@ -235,15 +245,13 @@ class PlayerViewModel @Inject constructor(
 
         loadMediaJob = viewModelScope.launch {
             try {
-                // 0. Ensure saved preferences are loaded before opening ExoPlayer
-                if (!hasAppliedInitialPrefs) {
-                    runCatching { playerPreferences.settingsFlow.first() }.getOrNull()?.let { prefs ->
-                        hasAppliedInitialPrefs = true
-                        _playerSettings.value = prefs
-                        _playbackSpeed.value = prefs.defaultPlaybackSpeed
-                        _aspectRatioMode.value = prefs.defaultAspectRatio
-                        _subtitlesEnabled.value = prefs.autoEnableSubtitles
-                    }
+                // 0. Refresh saved preferences on every load so Settings changes apply immediately
+                runCatching { playerPreferences.settingsFlow.first() }.getOrNull()?.let { prefs ->
+                    hasAppliedInitialPrefs = true
+                    _playerSettings.value = prefs
+                    _playbackSpeed.value = prefs.defaultPlaybackSpeed
+                    _aspectRatioMode.value = prefs.defaultAspectRatio
+                    _subtitlesEnabled.value = prefs.autoEnableSubtitles
                 }
 
                 // 1. Fast local Room resume lookup (< 5ms)
@@ -544,6 +552,12 @@ class PlayerViewModel @Inject constructor(
     fun toggleFrameRateMatch() {
         updateSubtitleSettings { s ->
             s.copy(frameRateMatchEnabled = !s.frameRateMatchEnabled)
+        }
+    }
+
+    fun toggleShowClockInPlayer() {
+        updateSubtitleSettings { s ->
+            s.copy(showClockInPlayer = !s.showClockInPlayer)
         }
     }
 
@@ -986,17 +1000,50 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    fun advanceToNextProvider() {
-        AppLogger.player("⏭️ Advancing to next streaming provider...")
-        val fallbackUrl = availableEmbedServers.firstOrNull()?.embedUrl ?: ""
+    fun advanceToNextProvider(fromPlaybackFailure: Boolean = false, failedPositionMs: Long = 0L) {
+        val currentServerId = _activeStream.value?.serverId
+        if (currentServerId != null) {
+            failedServerIds.add(currentServerId)
+            lastAppContext?.let {
+                ProviderHealthTracker.recordFailure(it, currentServerId, "PLAYBACK_ERROR")
+            }
+        }
+        if (failedPositionMs > 0L) {
+            pendingResumePosition = failedPositionMs
+        }
+        AppLogger.player("⏭️ Advancing to next streaming provider (fromPlaybackFailure=$fromPlaybackFailure, failedCount=${failedServerIds.size})...")
+        val fallbackUrl = availableEmbedServers.firstOrNull()?.embedUrl ?: lastDefaultEmbedUrl
         _uiState.value = PlayerUiState.Sniffing(
             title = mediaTitle,
             subtitleInfo = subtitleInfo,
             serverName = "Switching Provider",
-            statusMessage = "Advancing to next provider...",
+            statusMessage = "Switching to next working server...",
             fallbackEmbedUrl = fallbackUrl
         )
-        streamExtractor?.advanceToNextCandidate()
+        val extractor = streamExtractor
+        if (extractor != null) {
+            extractor.advanceToNextCandidate(forceAfterPlaybackFailure = fromPlaybackFailure)
+        } else {
+            val ctx = lastAppContext
+            val candidates = lastCandidates
+            if (ctx != null && candidates.isNotEmpty() && failedServerIds.size < candidates.size) {
+                val resumeMs = if (failedPositionMs > 0L) failedPositionMs else pendingResumePosition
+                val newExtractor = createExtractor(ctx, lastIsTv, fallbackUrl, resumeMs)
+                streamExtractor = newExtractor
+                newExtractor.startExtractionWithCandidates(
+                    candidates = candidates,
+                    startIndex = 0,
+                    excludedServerIds = failedServerIds
+                )
+            } else {
+                _uiState.value = PlayerUiState.Error(
+                    title = mediaTitle,
+                    message = "All servers failed for this title. Please retry later.",
+                    canRetry = true,
+                    fallbackEmbedUrl = fallbackUrl
+                )
+            }
+        }
     }
 
     fun skipCurrentServer() {

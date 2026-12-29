@@ -27,9 +27,10 @@ class TvApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
 
-        // Wire single shared HTTP pool into SubtitleFetcher & WebViewStreamExtractor + load EWMA provider health
+        // Wire single shared HTTP pool into SubtitleFetcher, WebViewStreamExtractor & AppUpdater
         SubtitleFetcher.attachSharedClient(sharedBaseClient)
         com.nate.tv.presentation.player.extractor.WebViewStreamExtractor.attachSharedClient(sharedBaseClient)
+        com.nate.tv.updater.AppUpdater.attachSharedClient(sharedBaseClient)
         ProviderHealthTracker.init(this)
 
         if (BuildConfig.DEBUG) {

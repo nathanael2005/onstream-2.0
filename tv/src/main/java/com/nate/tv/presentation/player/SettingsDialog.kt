@@ -55,6 +55,10 @@ fun SettingsDialog(
     onToggleAspectRatio: () -> Unit,
     onCycleAudioMode: () -> Unit = {},
     onToggleFrameRateMatch: () -> Unit = {},
+    onToggleShowClock: () -> Unit = {},
+    sleepTimerLabel: String = "Off",
+    onCycleSleepTimer: () -> Unit = {},
+    onOpenExternalPlayer: (() -> Unit)? = null,
     onToggleNerdStats: () -> Unit = {},
     onToggleAutoSubtitles: () -> Unit,
     onCycleSubtitleColor: () -> Unit,
@@ -178,6 +182,29 @@ fun SettingsDialog(
                     value = if (playerSettings.frameRateMatchEnabled) "On" else "Off",
                     onClick = onToggleFrameRateMatch
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsRow(
+                    label = "Show Local Time (Top-Right)",
+                    value = if (playerSettings.showClockInPlayer) "On" else "Off",
+                    onClick = onToggleShowClock
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsRow(
+                    label = "Sleep Timer",
+                    value = sleepTimerLabel,
+                    onClick = onCycleSleepTimer
+                )
+                if (onOpenExternalPlayer != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingsRow(
+                        label = "Open in External Player (VLC / Kodi)",
+                        value = "Open",
+                        onClick = {
+                            onDismiss()
+                            onOpenExternalPlayer()
+                        }
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsRow(
                     label = "Stream Stats HUD (INFO key)",

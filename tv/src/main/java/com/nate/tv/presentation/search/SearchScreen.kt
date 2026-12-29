@@ -71,6 +71,7 @@ fun SearchScreen(
     modifier: Modifier = Modifier
 ) {
     val query by viewModel.query.collectAsState()
+    val recentQueries by viewModel.recentQueries.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
     val palette = LocalAccentPalette.current
     val keyboardAnchor = remember { FocusRequester() }
@@ -234,6 +235,61 @@ fun SearchScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            if (recentQueries.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Recent Searches",
+                        color = Color(0xFF9CA3AF),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    var isClearFocused by remember { mutableStateOf(false) }
+                    Text(
+                        text = "Clear",
+                        color = if (isClearFocused) palette.accent else Color(0xFF9CA3AF),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .onFocusChanged { isClearFocused = it.isFocused || it.hasFocus }
+                            .clickable { viewModel.clearHistory() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    recentQueries.take(5).forEach { pastQuery ->
+                        var isChipFocused by remember { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isChipFocused) palette.accent else palette.railSurface)
+                                .border(
+                                    width = if (isChipFocused) 1.5.dp else 1.dp,
+                                    color = if (isChipFocused) Color.White else Color.White.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .onFocusChanged { isChipFocused = it.isFocused || it.hasFocus }
+                                .clickable { viewModel.onQueryChange(pastQuery) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = pastQuery,
+                                color = if (isChipFocused) palette.onAccent else Color(0xFFD1D5DB),
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
                         }
                     }
                 }

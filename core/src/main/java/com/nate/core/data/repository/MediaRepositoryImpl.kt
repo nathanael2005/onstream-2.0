@@ -148,7 +148,7 @@ class MediaRepositoryImpl @Inject constructor(
             if (page == 1 && System.currentTimeMillis() - trendingCachedAtMs < 60_000L &&
                 (cachedTrendingMovies.isNotEmpty() || cachedTrendingTv.isNotEmpty())
             ) {
-                return@withContext (cachedTrendingMovies + cachedTrendingTv).shuffled()
+                return@withContext interleaveDeterministic(cachedTrendingMovies, cachedTrendingTv)
             }
             coroutineScope {
                 val moviesDeferred = async { apiService.getTrendingMovies(page).results.map { it.toDomain("movie") } }
@@ -160,11 +160,21 @@ class MediaRepositoryImpl @Inject constructor(
                     cachedTrendingTv = tv
                     trendingCachedAtMs = System.currentTimeMillis()
                 }
-                (movies + tv).shuffled()
+                interleaveDeterministic(movies, tv)
             }
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    private fun interleaveDeterministic(movies: List<MediaItem>, tv: List<MediaItem>): List<MediaItem> {
+        val result = ArrayList<MediaItem>(movies.size + tv.size)
+        val maxLen = maxOf(movies.size, tv.size)
+        for (i in 0 until maxLen) {
+            if (i < movies.size) result.add(movies[i])
+            if (i < tv.size) result.add(tv[i])
+        }
+        return result
     }
 
     override suspend fun searchMedia(query: String, page: Int): List<MediaItem> = withContext(Dispatchers.IO) {
@@ -575,12 +585,18 @@ class MediaRepositoryImpl @Inject constructor(
             val favorites = favoritesDeferred.await()
             val resumes = resumesDeferred.await()
 
-            // Merge cloud rows into local Room without wiping local data if offline/refresh fails.
+            // Timestamp-aware merge: keep newer local progress instead of blindly overwriting with stale cloud rows.
             history?.forEach { item ->
-                watchHistoryDao.insertWatchHistory(WatchHistoryEntity.fromDomain(item))
+                val local = watchHistoryDao.getWatchHistoryById(item.tmdbId)
+                if (local == null || item.lastWatchedTime >= local.lastWatchedTime) {
+                    watchHistoryDao.insertWatchHistory(WatchHistoryEntity.fromDomain(item))
+                }
             }
             favorites?.forEach { item ->
-                favoritesDao.insertFavorite(FavoriteEntity.fromDomain(item))
+                val local = favoritesDao.getFavoriteById(item.tmdbId)
+                if (local == null || item.addedAt >= local.addedAt) {
+                    favoritesDao.insertFavorite(FavoriteEntity.fromDomain(item))
+                }
             }
             resumes?.forEach { item ->
                 val compositeId = PlaybackResumeEntity.buildId(item.tmdbId, item.seasonNumber, item.episodeNumber)

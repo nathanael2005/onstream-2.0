@@ -143,6 +143,7 @@ fun PlayerScreen(
     mediaType: String,
     season: Int?,
     episode: Int?,
+    forceStartFromBeginning: Boolean = false,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -179,6 +180,9 @@ fun PlayerScreen(
 
     var showWebInspector by remember { mutableStateOf(false) }
     var showNerdStats by remember { mutableStateOf(false) }
+    var sleepTimerOptionIndex by remember { mutableIntStateOf(0) } // 0=Off, 1=30m, 2=60m, 3=90m, 4=End of Ep
+    val sleepTimerOptions = remember { listOf("Off", "30 min", "60 min", "90 min", "End of Episode") }
+    var sleepTimerDeadlineMs by remember { mutableLongStateOf(0L) }
     var upNextDismissedForEp by remember(tmdbId, season, episode) { mutableStateOf(false) }
     var videoResolutionLabel by remember(tmdbId, season, episode) { mutableStateOf("") }
     var videoCodecLabel by remember(tmdbId, season, episode) { mutableStateOf("") }
@@ -257,15 +261,22 @@ fun PlayerScreen(
     }
 
     // 2. Lifecycle Cleanup on Exit / Media Switch
-    DisposableEffect(tmdbId, mediaType, season, episode) {
+    DisposableEffect(tmdbId, mediaType, season, episode, forceStartFromBeginning) {
         onDispose {
             viewModel.resetPlayer()
         }
     }
 
     // 3. Load media on first compose / key change
-    LaunchedEffect(tmdbId, mediaType, season, episode) {
-        viewModel.loadMedia(tmdbId, mediaType, season, episode, context)
+    LaunchedEffect(tmdbId, mediaType, season, episode, forceStartFromBeginning) {
+        viewModel.loadMedia(
+            tmdbId = tmdbId,
+            type = mediaType,
+            season = season,
+            episode = episode,
+            context = context,
+            forceStartFromBeginning = forceStartFromBeginning
+        )
     }
 
     Box(
@@ -462,6 +473,7 @@ fun PlayerScreen(
                                 onToggleAspectRatio = { viewModel.toggleAspectRatio() },
                                 onCycleAudioMode = { viewModel.cycleAudioMode() },
                                 onToggleFrameRateMatch = { viewModel.toggleFrameRateMatch() },
+                                onToggleShowClock = { viewModel.toggleShowClockInPlayer() },
                                 onToggleNerdStats = { showNerdStats = !showNerdStats },
                                 onToggleAutoSubtitles = { viewModel.toggleAutoEnableSubtitles() },
                                 onCycleSubtitleColor = { viewModel.cycleSubtitleColor() },
@@ -927,16 +939,14 @@ fun PlayerScreen(
                         override fun onPlayerError(error: PlaybackException) {
                             AppLogger.error("ExoPlayer playback error: ${error.message}", error)
                             val currentPos = exoPlayer.currentPosition
-                            if (currentPos > 2000L) {
-                                AppLogger.player("Token expired during playback at ${currentPos}ms. Refreshing token...")
-                                viewModel.recoverExpiredToken(currentPos, context)
-                            } else {
-                                AppLogger.player("⚠️ Stream failed on startup (${error.message}). Invalidating cache & advancing...")
-                                viewModel.invalidateCachedStream()
-                                val next = viewModel.moveToNextStream()
-                                if (next == null) {
-                                    viewModel.advanceToNextProvider()
-                                }
+                            AppLogger.player("⚠️ Stream failed (${error.message}) at ${currentPos}ms. Invalidating cache & auto-switching server...")
+                            viewModel.invalidateCachedStream()
+                            val next = viewModel.moveToNextStream()
+                            if (next == null) {
+                                viewModel.advanceToNextProvider(
+                                    fromPlaybackFailure = true,
+                                    failedPositionMs = currentPos.coerceAtLeast(0L)
+                                )
                             }
                         }
                     }
@@ -1020,8 +1030,8 @@ fun PlayerScreen(
                     exoPlayer.trackSelectionParameters = builder.build()
                 }
 
-                // 3. Smooth Timeline, Subtitle Sync & Periodic Resume Auto-Save
-                LaunchedEffect(isPlayingState, isScrubbing, subtitlesEnabled) {
+                // 3. Smooth Timeline, Subtitle Sync, Sleep Timer & Periodic Resume Auto-Save
+                LaunchedEffect(isPlayingState, isScrubbing, subtitlesEnabled, sleepTimerOptionIndex, sleepTimerDeadlineMs) {
                     var lastSaveMs = 0L
                     while (isActive && isPlayingState && !isScrubbing) {
                         val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -1033,6 +1043,17 @@ fun PlayerScreen(
                             durationMs = dur
                         }
                         val now = System.currentTimeMillis()
+                        if (sleepTimerDeadlineMs > 0L && now >= sleepTimerDeadlineMs) {
+                            exoPlayer.pause()
+                            sleepTimerOptionIndex = 0
+                            sleepTimerDeadlineMs = 0L
+                            android.widget.Toast.makeText(context, "Sleep timer finished — playback paused", android.widget.Toast.LENGTH_LONG).show()
+                        } else if (sleepTimerOptionIndex == 4 && dur > 10_000L && pos >= dur - 2_000L) {
+                            exoPlayer.pause()
+                            sleepTimerOptionIndex = 0
+                            sleepTimerDeadlineMs = 0L
+                            android.widget.Toast.makeText(context, "Sleep timer: paused at end of episode", android.widget.Toast.LENGTH_LONG).show()
+                        }
                         if (pos > 5000L && now - lastSaveMs >= 15_000L) {
                             lastSaveMs = now
                             viewModel.saveResume(pos, dur)
@@ -1443,13 +1464,50 @@ fun PlayerScreen(
                         )
                     }
 
+                    // Optional Top-Right Local Time Clock (non-focusable, minute-synced)
+                    if (playerSettings.showClockInPlayer) {
+                        var currentClockText by remember { mutableStateOf("") }
+                        LaunchedEffect(Unit) {
+                            while (isActive) {
+                                val fmt = android.text.format.DateFormat.getTimeFormat(context)
+                                currentClockText = fmt.format(java.util.Date())
+                                val nowMs = System.currentTimeMillis()
+                                val delayToNextMinute = (60_000L - (nowMs % 60_000L)).coerceIn(1_000L, 60_000L)
+                                delay(delayToNextMinute)
+                            }
+                        }
+                        if (currentClockText.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = if (showControls) 82.dp else 22.dp, end = 28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.Black.copy(alpha = 0.58f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = currentClockText,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
                     // Live Nerd Stats HUD (toggle with KEYCODE_INFO or Settings)
                     if (showNerdStats) {
                         val bufferedSec = ((exoPlayer.bufferedPosition - currentPositionMs).coerceAtLeast(0L)) / 1000L
+                        val topStatsOffset = when {
+                            showControls && playerSettings.showClockInPlayer -> 124.dp
+                            showControls || playerSettings.showClockInPlayer -> 84.dp
+                            else -> 64.dp
+                        }
                         Column(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 84.dp, end = 28.dp)
+                                .padding(top = topStatsOffset, end = 28.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Color(0xDD0B0D12))
                                 .border(1.dp, palette.accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
@@ -1570,6 +1628,38 @@ fun PlayerScreen(
                         onToggleAspectRatio = { playbackActions.onToggleAspectRatio() },
                         onCycleAudioMode = { viewModel.cycleAudioMode() },
                         onToggleFrameRateMatch = { viewModel.toggleFrameRateMatch() },
+                        onToggleShowClock = { viewModel.toggleShowClockInPlayer() },
+                        sleepTimerLabel = sleepTimerOptions[sleepTimerOptionIndex],
+                        onCycleSleepTimer = {
+                            val next = (sleepTimerOptionIndex + 1) % sleepTimerOptions.size
+                            sleepTimerOptionIndex = next
+                            sleepTimerDeadlineMs = when (next) {
+                                1 -> System.currentTimeMillis() + 30L * 60L * 1000L
+                                2 -> System.currentTimeMillis() + 60L * 60L * 1000L
+                                3 -> System.currentTimeMillis() + 90L * 60L * 1000L
+                                else -> 0L
+                            }
+                            android.widget.Toast.makeText(
+                                context,
+                                "Sleep Timer: ${sleepTimerOptions[next]}",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onOpenExternalPlayer = {
+                            val url = readyState.activeStream.url
+                            val extIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                setDataAndType(Uri.parse(url), "video/*")
+                                putExtra("title", readyState.title)
+                                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            val chooser = android.content.Intent.createChooser(extIntent, "Open stream with...")
+                            runCatching {
+                                exoPlayer.pause()
+                                context.startActivity(chooser)
+                            }.onFailure {
+                                android.widget.Toast.makeText(context, "No external video player found", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         onToggleNerdStats = { showNerdStats = !showNerdStats },
                         onToggleAutoSubtitles = { viewModel.toggleAutoEnableSubtitles() },
                         onCycleSubtitleColor = { viewModel.cycleSubtitleColor() },

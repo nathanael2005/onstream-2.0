@@ -28,7 +28,8 @@ data class PlayerSettings(
     val audioMode: String = "Dialogue Boost",
     val frameRateMatchEnabled: Boolean = true,
     val preferredQuality: String = "Auto (Best)",
-    val navSoundEnabled: Boolean = true
+    val navSoundEnabled: Boolean = true,
+    val showClockInPlayer: Boolean = false
 ) {
     companion object {
         val THEME_COLORS = listOf(
@@ -61,6 +62,7 @@ class PlayerPreferences(private val context: Context) {
         val FRAME_RATE_MATCH = booleanPreferencesKey("frame_rate_match")
         val PREFERRED_QUALITY = stringPreferencesKey("preferred_quality")
         val NAV_SOUND_ENABLED = booleanPreferencesKey("nav_sound_enabled")
+        val SHOW_CLOCK_IN_PLAYER = booleanPreferencesKey("show_clock_in_player")
     }
 
     val settingsFlow: Flow<PlayerSettings> = context.playerPrefsDataStore.data.map { prefs ->
@@ -76,7 +78,8 @@ class PlayerPreferences(private val context: Context) {
             audioMode = prefs[Keys.AUDIO_MODE] ?: "Dialogue Boost",
             frameRateMatchEnabled = prefs[Keys.FRAME_RATE_MATCH] ?: true,
             preferredQuality = prefs[Keys.PREFERRED_QUALITY] ?: "Auto (Best)",
-            navSoundEnabled = prefs[Keys.NAV_SOUND_ENABLED] ?: true
+            navSoundEnabled = prefs[Keys.NAV_SOUND_ENABLED] ?: true,
+            showClockInPlayer = prefs[Keys.SHOW_CLOCK_IN_PLAYER] ?: false
         )
     }
 
@@ -94,7 +97,8 @@ class PlayerPreferences(private val context: Context) {
                 audioMode = prefs[Keys.AUDIO_MODE] ?: "Dialogue Boost",
                 frameRateMatchEnabled = prefs[Keys.FRAME_RATE_MATCH] ?: true,
                 preferredQuality = prefs[Keys.PREFERRED_QUALITY] ?: "Auto (Best)",
-                navSoundEnabled = prefs[Keys.NAV_SOUND_ENABLED] ?: true
+                navSoundEnabled = prefs[Keys.NAV_SOUND_ENABLED] ?: true,
+                showClockInPlayer = prefs[Keys.SHOW_CLOCK_IN_PLAYER] ?: false
             )
             val next = transform(current)
             prefs[Keys.APP_THEME_COLOR] = next.appThemeColor
@@ -109,6 +113,7 @@ class PlayerPreferences(private val context: Context) {
             prefs[Keys.FRAME_RATE_MATCH] = next.frameRateMatchEnabled
             prefs[Keys.PREFERRED_QUALITY] = next.preferredQuality
             prefs[Keys.NAV_SOUND_ENABLED] = next.navSoundEnabled
+            prefs[Keys.SHOW_CLOCK_IN_PLAYER] = next.showClockInPlayer
         }
     }
 }

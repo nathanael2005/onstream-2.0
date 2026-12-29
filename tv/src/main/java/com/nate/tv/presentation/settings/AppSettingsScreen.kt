@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.runtime.Composable
@@ -51,7 +52,12 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.nate.core.data.local.PlayerPreferences
 import com.nate.core.data.local.PlayerSettings
+import com.nate.core.data.player.ProviderHealthTracker
+import com.nate.core.data.player.StreamCache
 import com.nate.tv.BuildConfig
+import coil.imageLoader
+import com.nate.tv.ui.components.TvDialogSheet
+import com.nate.tv.ui.components.TvOptionRow
 import com.nate.tv.ui.components.openRailOnLeftEdge
 import com.nate.tv.ui.theme.AppThemes
 import com.nate.tv.ui.theme.LocalAccentPalette
@@ -78,12 +84,96 @@ fun AppSettingsScreen(
     val scope = rememberCoroutineScope()
     var updateStatus by remember { mutableStateOf("v${BuildConfig.VERSION_NAME}") }
     var foundUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showClearCacheConfirm by remember { mutableStateOf(false) }
+    var cacheStatus by remember { mutableStateOf("Ready") }
+    var healthStatus by remember {
+        val count = ProviderHealthTracker.getAllStats().size
+        mutableStateOf(if (count > 0) "$count tracked" else "Default")
+    }
 
     foundUpdate?.let { update ->
         UpdateDialog(
             updateInfo = update,
             onDismiss = { foundUpdate = null }
         )
+    }
+
+    if (showSignOutConfirm) {
+        val cancelFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            try {
+                cancelFocus.requestFocus()
+            } catch (_: Exception) {}
+        }
+        TvDialogSheet(
+            title = "Sign Out?",
+            subtitle = "You'll be returned to the sign-in screen and local synced data will be cleared on this TV.",
+            width = 430.dp,
+            onDismiss = { showSignOutConfirm = false }
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TvOptionRow(
+                    title = "Cancel",
+                    modifier = Modifier.focusRequester(cancelFocus),
+                    onClick = { showSignOutConfirm = false }
+                )
+                TvOptionRow(
+                    title = "Sign Out",
+                    description = accountEmail ?: "",
+                    badge = "EXIT",
+                    isSelected = true,
+                    onClick = {
+                        showSignOutConfirm = false
+                        onSignOut()
+                    }
+                )
+            }
+        }
+    }
+
+    if (showClearCacheConfirm) {
+        val cancelFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            try {
+                cancelFocus.requestFocus()
+            } catch (_: Exception) {}
+        }
+        TvDialogSheet(
+            title = "Clear All Caches?",
+            subtitle = "Clears cached stream URLs, manifests, and poster images.",
+            width = 430.dp,
+            onDismiss = { showClearCacheConfirm = false }
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TvOptionRow(
+                    title = "Cancel",
+                    modifier = Modifier.focusRequester(cancelFocus),
+                    onClick = { showClearCacheConfirm = false }
+                )
+                TvOptionRow(
+                    title = "Clear Caches",
+                    description = "Frees memory & forces fresh streams",
+                    badge = "CLEAR",
+                    isSelected = true,
+                    onClick = {
+                        showClearCacheConfirm = false
+                        StreamCache.clearAll()
+                        context.imageLoader.memoryCache?.clear()
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { context.imageLoader.diskCache?.clear() }
+                        }
+                        cacheStatus = "Cleared"
+                    }
+                )
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -145,7 +235,7 @@ fun AppSettingsScreen(
                         onOpenRail = onOpenRail,
                         modifier = Modifier.focusRequester(contentFocusRequester),
                         onClick = {
-                            if (signedIn) onSignOut() else onOpenSignIn()
+                            if (signedIn) showSignOutConfirm = true else onOpenSignIn()
                         }
                     )
                     if (signedIn) {
@@ -153,7 +243,7 @@ fun AppSettingsScreen(
                             label = "Sign Out of Account",
                             value = "Sign Out",
                             onOpenRail = onOpenRail,
-                            onClick = onSignOut
+                            onClick = { showSignOutConfirm = true }
                         )
                     } else {
                         SettingsOptionRow(
@@ -409,6 +499,14 @@ fun AppSettingsScreen(
                         }
                     )
                     SettingsOptionRow(
+                        label = "Show Local Time in Player (Top-Right)",
+                        value = if (settings.showClockInPlayer) "On" else "Off",
+                        onOpenRail = onOpenRail,
+                        onClick = {
+                            scope.launch { prefs.update { it.copy(showClockInPlayer = !it.showClockInPlayer) } }
+                        }
+                    )
+                    SettingsOptionRow(
                         label = "Default Playback Speed",
                         value = "${settings.defaultPlaybackSpeed}x",
                         onOpenRail = onOpenRail,
@@ -437,7 +535,42 @@ fun AppSettingsScreen(
                 }
             }
 
-            // 4. App Updates
+            // 4. Diagnostics & Storage Cache
+            item {
+                val rt = Runtime.getRuntime()
+                val usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)
+                val maxMb = rt.maxMemory() / (1024 * 1024)
+                SettingsSectionHeader(
+                    icon = Icons.Outlined.Storage,
+                    title = "Cache & Diagnostics"
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsOptionRow(
+                        label = "Clear Stream & Image Cache",
+                        value = cacheStatus,
+                        onOpenRail = onOpenRail,
+                        onClick = { showClearCacheConfirm = true }
+                    )
+                    SettingsOptionRow(
+                        label = "Reset Server Health Rankings",
+                        value = healthStatus,
+                        onOpenRail = onOpenRail,
+                        onClick = {
+                            ProviderHealthTracker.resetAll(context)
+                            healthStatus = "Reset"
+                        }
+                    )
+                    SettingsOptionRow(
+                        label = "App Memory Usage (Heap)",
+                        value = "${usedMb}MB / ${maxMb}MB",
+                        onOpenRail = onOpenRail,
+                        onClick = {}
+                    )
+                }
+            }
+
+            // 5. App Updates
             item {
                 SettingsSectionHeader(
                     icon = Icons.Outlined.SystemUpdate,

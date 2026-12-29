@@ -61,7 +61,8 @@ sealed class ScreenNav {
         val tmdbId: String,
         val mediaType: String,
         val season: Int?,
-        val episode: Int?
+        val episode: Int?,
+        val forceStartFromBeginning: Boolean = false
     ) : ScreenNav()
 }
 
@@ -185,6 +186,7 @@ class MainActivity : ComponentActivity() {
                                     mediaType = screen.mediaType,
                                     season = screen.season,
                                     episode = screen.episode,
+                                    forceStartFromBeginning = screen.forceStartFromBeginning,
                                     onBack = { navigateBack() }
                                 )
                             }
@@ -251,8 +253,16 @@ class MainActivity : ComponentActivity() {
                                                         val ep = if (mediaItem.mediaType == "tv") 1 else null
                                                         backStack.add(ScreenNav.Player(mediaItem.tmdbId, mediaItem.mediaType, s, ep))
                                                     },
-                                                    onResumeClick = { id, type, s, ep ->
-                                                        backStack.add(ScreenNav.Player(id, type, s, ep))
+                                                    onResumeClick = { id, type, s, ep, startFromBeginning ->
+                                                        backStack.add(
+                                                            ScreenNav.Player(
+                                                                tmdbId = id,
+                                                                mediaType = type,
+                                                                season = s,
+                                                                episode = ep,
+                                                                forceStartFromBeginning = startFromBeginning
+                                                            )
+                                                        )
                                                     },
                                                     contentFocusRequester = tabRequester,
                                                     drawerFocusRequester = drawerFocusRequester,

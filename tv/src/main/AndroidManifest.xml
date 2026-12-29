@@ -15,7 +15,7 @@
 
     <application
         android:name=".TvApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:largeHeap="true"
         android:hardwareAccelerated="true"
         android:banner="@drawable/tv_banner"

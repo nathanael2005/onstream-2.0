@@ -46,13 +46,25 @@ import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import com.nate.core.domain.model.MediaItem
+import com.nate.core.domain.model.PlaybackResume
+import com.nate.core.domain.model.WatchHistory
 import com.nate.tv.ui.components.CardContextMenuDialog
 import com.nate.tv.ui.components.CatalogSkeletonScreen
 import com.nate.tv.ui.components.ContinueWatchingCard
 import com.nate.tv.ui.components.HeroBanner
 import com.nate.tv.ui.components.MovieCard
+import com.nate.tv.ui.components.TvDialogSheet
+import com.nate.tv.ui.components.TvOptionRow
 import com.nate.tv.ui.components.openRailOnLeftEdge
 import com.nate.tv.ui.theme.LocalAccentPalette
+
+private fun formatResumeTime(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val s = totalSec % 60L
+    val m = (totalSec / 60L) % 60L
+    val h = totalSec / 3600L
+    return if (h > 0L) String.format("%d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
+}
 
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -60,7 +72,7 @@ fun HomeScreen(
     viewModel: HomeViewModel,
     onMediaClick: (MediaItem) -> Unit,
     onPlayClick: (MediaItem) -> Unit,
-    onResumeClick: (tmdbId: String, mediaType: String, season: Int?, episode: Int?) -> Unit = { id, type, _, _ ->
+    onResumeClick: (tmdbId: String, mediaType: String, season: Int?, episode: Int?, forceStartFromBeginning: Boolean) -> Unit = { id, type, _, _, _ ->
         onPlayClick(MediaItem(id, "", "", null, null, "", emptyList(), 0.0, null, type))
     },
     contentFocusRequester: FocusRequester,
@@ -73,6 +85,129 @@ fun HomeScreen(
 
     var contextMenuItem by remember { mutableStateOf<MediaItem?>(null) }
     var contextIsCw by remember { mutableStateOf(false) }
+    var resumePromptTarget by remember { mutableStateOf<Pair<WatchHistory, PlaybackResume?>?>(null) }
+    var showClearHistoryConfirm by remember { mutableStateOf(false) }
+
+    resumePromptTarget?.let { (hist, resume) ->
+        val isTv = hist.mediaType == "tv"
+        val s = if (isTv) (resume?.seasonNumber?.takeIf { it > 0 } ?: 1) else null
+        val ep = if (isTv) (resume?.episodeNumber?.takeIf { it > 0 } ?: 1) else null
+        val savedPosMs = resume?.positionMs ?: 0L
+        val continueTitle = when {
+            isTv && s != null && ep != null && savedPosMs > 5_000L ->
+                "Continue S$s E$ep • ${formatResumeTime(savedPosMs)}"
+            isTv && s != null && ep != null ->
+                "Continue S$s E$ep"
+            savedPosMs > 5_000L ->
+                "Continue from ${formatResumeTime(savedPosMs)}"
+            else -> "Continue Watching"
+        }
+        val mediaItem = MediaItem(
+            tmdbId = hist.tmdbId,
+            title = hist.title,
+            overview = "",
+            posterPath = hist.posterPath,
+            backdropPath = hist.posterPath,
+            releaseYear = "",
+            genres = emptyList(),
+            rating = 0.0,
+            runtime = null,
+            mediaType = hist.mediaType
+        )
+        val firstOptFocus = remember { FocusRequester() }
+        LaunchedEffect(hist.tmdbId) {
+            try {
+                firstOptFocus.requestFocus()
+            } catch (_: Exception) {}
+        }
+        TvDialogSheet(
+            title = hist.title,
+            subtitle = if (isTv && s != null && ep != null) "Series • Season $s Episode $ep" else "Movie • Saved progress",
+            width = 430.dp,
+            onDismiss = { resumePromptTarget = null }
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TvOptionRow(
+                    title = continueTitle,
+                    description = "Resume where you stopped",
+                    badge = "RESUME",
+                    isSelected = true,
+                    modifier = Modifier.focusRequester(firstOptFocus),
+                    onClick = {
+                        resumePromptTarget = null
+                        onResumeClick(hist.tmdbId, hist.mediaType, s, ep, false)
+                    }
+                )
+                TvOptionRow(
+                    title = "Start Over",
+                    description = if (isTv && s != null && ep != null) "Play S$s E$ep from 00:00" else "Restart from the beginning (00:00)",
+                    onClick = {
+                        resumePromptTarget = null
+                        onResumeClick(hist.tmdbId, hist.mediaType, s, ep, true)
+                    }
+                )
+                TvOptionRow(
+                    title = "View Details",
+                    description = "Cast, trailer, episodes & more",
+                    onClick = {
+                        resumePromptTarget = null
+                        onMediaClick(mediaItem)
+                    }
+                )
+                TvOptionRow(
+                    title = "Remove from Continue Watching",
+                    description = "Clears saved progress for this title",
+                    onClick = {
+                        resumePromptTarget = null
+                        viewModel.removeFromContinueWatching(hist.tmdbId)
+                    }
+                )
+                TvOptionRow(
+                    title = "Cancel",
+                    onClick = { resumePromptTarget = null }
+                )
+            }
+        }
+    }
+
+    if (showClearHistoryConfirm) {
+        val cancelFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            try {
+                cancelFocus.requestFocus()
+            } catch (_: Exception) {}
+        }
+        TvDialogSheet(
+            title = "Clear Watch History?",
+            subtitle = "This removes all items from Continue Watching.",
+            width = 400.dp,
+            onDismiss = { showClearHistoryConfirm = false }
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TvOptionRow(
+                    title = "Cancel",
+                    modifier = Modifier.focusRequester(cancelFocus),
+                    onClick = { showClearHistoryConfirm = false }
+                )
+                TvOptionRow(
+                    title = "Clear All History",
+                    description = "Cannot be undone",
+                    badge = "CLEAR",
+                    isSelected = true,
+                    onClick = {
+                        showClearHistoryConfirm = false
+                        viewModel.clearContinueWatching()
+                    }
+                )
+            }
+        }
+    }
 
     contextMenuItem?.let { item ->
         CardContextMenuDialog(
@@ -201,7 +336,7 @@ fun HomeScreen(
                                                 shape = RoundedCornerShape(6.dp)
                                             )
                                             .onFocusChanged { clearFocused.value = it.isFocused || it.hasFocus }
-                                            .clickable { viewModel.clearContinueWatching() }
+                                            .clickable { showClearHistoryConfirm = true }
                                             .padding(horizontal = 12.dp, vertical = 5.dp)
                                     ) {
                                         Text(
@@ -260,9 +395,7 @@ fun HomeScreen(
                                             badgeText = badge,
                                             subtitleText = subText,
                                             onClick = {
-                                                val s = if (isTv) (resume?.seasonNumber?.takeIf { it > 0 } ?: 1) else null
-                                                val ep = if (isTv) (resume?.episodeNumber?.takeIf { it > 0 } ?: 1) else null
-                                                onResumeClick(hist.tmdbId, hist.mediaType, s, ep)
+                                                resumePromptTarget = hist to resume
                                             },
                                             onLongClick = {
                                                 contextMenuItem = mediaItem

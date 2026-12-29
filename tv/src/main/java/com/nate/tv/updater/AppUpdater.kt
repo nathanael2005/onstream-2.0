@@ -33,7 +33,20 @@ object AppUpdater {
     private const val LATEST_RELEASE_URL =
         "https://api.github.com/repos/nathanael2005/onstream-2.0/releases/latest"
 
-    private val client: OkHttpClient by lazy {
+    @Volatile
+    private var sharedClient: OkHttpClient? = null
+
+    fun attachSharedClient(baseClient: OkHttpClient) {
+        sharedClient = baseClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .build()
+    }
+
+    private val fallbackClient: OkHttpClient by lazy {
         val bootstrap = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).build()
         val dohDns = try {
             DnsOverHttps.Builder()
@@ -73,6 +86,9 @@ object AppUpdater {
             .followRedirects(true)
             .build()
     }
+
+    private val client: OkHttpClient
+        get() = sharedClient ?: fallbackClient
 
     suspend fun checkForUpdate(
         currentVersionCode: Int = BuildConfig.VERSION_CODE,
@@ -144,7 +160,7 @@ object AppUpdater {
         }
     }
 
-    private fun compareSemVer(a: String, b: String): Int {
+    internal fun compareSemVer(a: String, b: String): Int {
         val pa = Regex("""\d+""").findAll(a).mapNotNull { it.value.toIntOrNull() }.toList()
         val pb = Regex("""\d+""").findAll(b).mapNotNull { it.value.toIntOrNull() }.toList()
         val len = maxOf(pa.size, pb.size)

@@ -12,6 +12,9 @@ interface WatchHistoryDao {
     @Query("SELECT * FROM watch_history ORDER BY lastWatchedTime DESC")
     fun getWatchHistory(): Flow<List<WatchHistoryEntity>>
 
+    @Query("SELECT * FROM watch_history WHERE tmdbId = :tmdbId LIMIT 1")
+    suspend fun getWatchHistoryById(tmdbId: String): WatchHistoryEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertWatchHistory(item: WatchHistoryEntity)
 
@@ -30,6 +33,9 @@ interface FavoritesDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM favorites WHERE tmdbId = :tmdbId)")
     fun isFavorite(tmdbId: String): Flow<Boolean>
+
+    @Query("SELECT * FROM favorites WHERE tmdbId = :tmdbId LIMIT 1")
+    suspend fun getFavoriteById(tmdbId: String): FavoriteEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFavorite(item: FavoriteEntity)
