@@ -136,12 +136,18 @@ fun TvNavigationShell(
             .fillMaxSize()
             .background(palette.appBackground)
     ) {
-        // 1. Main Content Container — strict focusGroup so spatial focus stays inside content
+        // 1. Main Content Container — strict focusGroup + hard lock when rail is open
+        // so D-Pad navigation and scrolling can NEVER hit movies while the rail is expanded.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(start = 72.dp)
                 .background(palette.appBackground)
+                .focusProperties { canFocus = !isRailOpen }
+                .onPreviewKeyEvent {
+                    // Consume all key events targeting the content pane while rail is expanded
+                    isRailOpen
+                }
                 .focusGroup()
         ) {
             content()

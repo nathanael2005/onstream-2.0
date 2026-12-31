@@ -74,6 +74,7 @@ class AuthSessionManager @Inject constructor(
         val ACCESS_TOKEN = stringPreferencesKey("access_token")
         val REFRESH_TOKEN = stringPreferencesKey("refresh_token")
         val EXPIRES_AT_SEC = longPreferencesKey("expires_at_sec")
+        val PROJECT_URL = stringPreferencesKey("project_url")
     }
 
     private val refreshMutex = Mutex()
@@ -101,6 +102,37 @@ class AuthSessionManager @Inject constructor(
 
     suspend fun getCurrentSession(): AuthSession = sessionFlow.first()
 
+    /**
+     * Automatically clears any stale session cached from a previous Supabase project URL
+     * so upgrading to a new Supabase backend never carries over invalid tokens or old user IDs.
+     * Returns true if a stale session was cleared.
+     */
+    suspend fun clearStaleSessionIfProjectChanged(): Boolean {
+        val prefs = context.authDataStore.data.first()
+        val storedUrl = prefs[Keys.PROJECT_URL]
+        val hasSignedInTokens = !prefs[Keys.USER_ID].isNullOrBlank() || !prefs[Keys.REFRESH_TOKEN].isNullOrBlank()
+        if (storedUrl != SUPABASE_URL && hasSignedInTokens) {
+            AppLogger.w("AUTH", "Supabase project changed ($storedUrl -> $SUPABASE_URL). Clearing stale session.")
+            context.authDataStore.edit { p ->
+                p[Keys.HAS_CHOSEN_MODE] = false
+                p[Keys.IS_GUEST] = false
+                p[Keys.USER_ID] = ""
+                p[Keys.EMAIL] = ""
+                p[Keys.ACCESS_TOKEN] = ""
+                p[Keys.REFRESH_TOKEN] = ""
+                p[Keys.EXPIRES_AT_SEC] = 0L
+                p[Keys.PROJECT_URL] = SUPABASE_URL
+            }
+            return true
+        }
+        if (storedUrl != SUPABASE_URL) {
+            context.authDataStore.edit { p ->
+                p[Keys.PROJECT_URL] = SUPABASE_URL
+            }
+        }
+        return false
+    }
+
     suspend fun enterGuestMode() {
         context.authDataStore.edit { prefs ->
             prefs[Keys.HAS_CHOSEN_MODE] = true
@@ -110,6 +142,7 @@ class AuthSessionManager @Inject constructor(
             prefs[Keys.ACCESS_TOKEN] = ""
             prefs[Keys.REFRESH_TOKEN] = ""
             prefs[Keys.EXPIRES_AT_SEC] = 0L
+            prefs[Keys.PROJECT_URL] = SUPABASE_URL
         }
     }
 
@@ -246,6 +279,7 @@ class AuthSessionManager @Inject constructor(
             prefs[Keys.ACCESS_TOKEN] = session.accessToken
             prefs[Keys.REFRESH_TOKEN] = session.refreshToken
             prefs[Keys.EXPIRES_AT_SEC] = session.expiresAtSec
+            prefs[Keys.PROJECT_URL] = SUPABASE_URL
         }
         return session
     }

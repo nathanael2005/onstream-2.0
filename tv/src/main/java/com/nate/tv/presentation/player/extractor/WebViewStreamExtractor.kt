@@ -1593,6 +1593,8 @@ class WebViewStreamExtractor(
     fun release() {
         extractionGeneration.incrementAndGet()
         timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        deadCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        stopPeriodicNativeTaps()
         ioScope.cancel()
         mainHandler.post {
             resetWebViewToIdle()
@@ -1603,6 +1605,7 @@ class WebViewStreamExtractor(
         try {
             stopPeriodicNativeTaps()
             timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            deadCheckRunnable?.let { mainHandler.removeCallbacks(it) }
             val wv = webView
             webView = null
             // Only reset the singleton sharedWebView if this extractor still owns it!

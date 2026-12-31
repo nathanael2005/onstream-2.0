@@ -49,9 +49,20 @@ class SearchViewModel @Inject constructor(
     private fun recordQuery(q: String) {
         val cleaned = q.trim()
         if (cleaned.length < 2) return
-        val updated = (listOf(cleaned) + _recentQueries.value.filterNot { it.equals(cleaned, ignoreCase = true) }).take(8)
+        val updated = (listOf(cleaned) + _recentQueries.value.filterNot {
+            it.equals(cleaned, ignoreCase = true) ||
+                // Drop accidental partial prefixes of the committed query (e.g. "ad", "ado" -> "adolescence")
+                (cleaned.length > it.length && cleaned.startsWith(it, ignoreCase = true))
+        }).take(8)
         _recentQueries.value = updated
         historyPrefs.edit().putString("queries", updated.joinToString("\n")).apply()
+    }
+
+    /**
+     * Save a search query ONLY when the user explicitly commits it (selects a result or uses voice search).
+     */
+    fun commitQuery(query: String = _query.value) {
+        recordQuery(query)
     }
 
     fun clearHistory() {
@@ -91,9 +102,6 @@ class SearchViewModel @Inject constructor(
             try {
                 val results = repository.searchMedia(newQuery, 1)
                     .filter { it.mediaType == "movie" || it.mediaType == "tv" }
-                if (results.isNotEmpty()) {
-                    recordQuery(newQuery)
-                }
                 _uiState.value = SearchUiState.Success(newQuery, results)
             } catch (e: Exception) {
                 _uiState.value = SearchUiState.Error(e.localizedMessage ?: "Search failed")

@@ -38,6 +38,11 @@ class AuthViewModel @Inject constructor(
 
     fun syncSessionOnLaunch() {
         viewModelScope.launch {
+            val clearedStale = authSessionManager.clearStaleSessionIfProjectChanged()
+            if (clearedStale) {
+                repository.clearLocalUserData()
+                return@launch
+            }
             val current = authSessionManager.getCurrentSession()
             if (current.isSignedIn) {
                 repository.pullCloudUserData()

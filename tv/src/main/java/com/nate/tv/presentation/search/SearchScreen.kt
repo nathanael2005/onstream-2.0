@@ -86,6 +86,7 @@ fun SearchScreen(
                 ?.firstOrNull()
             if (!spoken.isNullOrBlank()) {
                 viewModel.onQueryChange(spoken)
+                viewModel.commitQuery(spoken)
             }
         }
     }
@@ -367,7 +368,10 @@ fun SearchScreen(
                         SearchResultsGrid(
                             items = state.results,
                             keyPrefix = "sr_",
-                            onMediaClick = onMediaClick,
+                            onMediaClick = { item ->
+                                viewModel.commitQuery(state.query)
+                                onMediaClick(item)
+                            },
                             keyboardAnchor = keyboardAnchor,
                             resultsAnchor = resultsAnchor
                         )

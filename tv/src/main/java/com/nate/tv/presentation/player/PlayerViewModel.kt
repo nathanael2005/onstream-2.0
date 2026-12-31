@@ -976,13 +976,22 @@ class PlayerViewModel @Inject constructor(
                         )
                     )
                 }
-                if (targetTitle.isNotBlank()) {
+                if (targetTitle.isNotBlank() || targetTmdbId.isNotBlank()) {
+                    val safeTitle = targetTitle.ifBlank {
+                        if (targetMediaType.equals("tv", ignoreCase = true)) "Series #$targetTmdbId" else "Movie #$targetTmdbId"
+                    }
+                    val normalizedType = if (
+                        targetMediaType.equals("tv", ignoreCase = true) ||
+                        targetMediaType.contains("tv", ignoreCase = true) ||
+                        targetMediaType.contains("show", ignoreCase = true) ||
+                        targetSeason > 0
+                    ) "tv" else "movie"
                     repository.saveWatchHistory(
                         WatchHistory(
                             tmdbId = targetTmdbId,
-                            title = targetTitle,
+                            title = safeTitle,
                             posterPath = targetPosterUrl,
-                            mediaType = targetMediaType.ifBlank { "movie" },
+                            mediaType = normalizedType,
                             lastWatchedTime = now,
                             isFinished = isFinished
                         )
