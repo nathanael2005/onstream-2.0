@@ -7,6 +7,7 @@ import com.nate.core.domain.model.MediaDetail
 import com.nate.core.domain.model.SeasonDetail
 import com.nate.core.domain.repository.MediaRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,11 +44,14 @@ class MediaDetailViewModel @Inject constructor(
     private var currentDetail: MediaDetail? = null
     private var currentSeason: Int = 1
     private var isFavoriteState: Boolean = false
+    private var loadDetailJob: Job? = null
 
     fun loadDetail(tmdbId: String, mediaType: String) {
+        loadDetailJob?.cancel()
         currentTmdbId = tmdbId
         currentMediaType = mediaType
-        viewModelScope.launch {
+        isFavoriteState = false
+        loadDetailJob = viewModelScope.launch {
             _uiState.value = MediaDetailUiState.Loading
             try {
                 // Parallel fetch: Room resume + single bundled TMDB detail + watch providers!
@@ -67,6 +71,7 @@ class MediaDetailViewModel @Inject constructor(
                 }
 
                 val enrichedDetail = detail.copy(watchProviders = providers)
+                if (currentTmdbId != tmdbId) return@launch
                 currentDetail = enrichedDetail
 
                 val savedResumeMs = latestResume?.positionMs ?: 0L

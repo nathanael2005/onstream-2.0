@@ -208,8 +208,8 @@ class MainActivity : ComponentActivity() {
                                 val activeTab = screen.tabRoute
                                 val activeContentRequester = tabRequesters[activeTab] ?: tabRequesters.getValue("home")
 
-                                // Ensure focus lands inside content after launch, tab switch, or closing the rail
-                                LaunchedEffect(activeTab, isRailOpen) {
+                                // Ensure focus lands inside content on tab switch (rail close is handled cleanly by TvNavigationShell focusRestorer)
+                                LaunchedEffect(activeTab) {
                                     if (!isRailOpen) {
                                         delay(90L)
                                         try {

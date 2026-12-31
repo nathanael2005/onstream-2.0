@@ -51,7 +51,22 @@ data class TmdbDetailDto(
     @SerializedName("videos") val videos: TmdbVideosDto? = null,
     @SerializedName("images") val images: TmdbImagesDto? = null,
     @SerializedName("external_ids") val externalIds: TmdbExternalIdsDto? = null,
-    @SerializedName("recommendations") val recommendations: TmdbResponse<TmdbMediaDto>? = null
+    @SerializedName("recommendations") val recommendations: TmdbResponse<TmdbMediaDto>? = null,
+    @SerializedName("release_dates") val releaseDates: TmdbReleaseDatesResponse? = null
+)
+
+data class TmdbReleaseDatesResponse(
+    @SerializedName("results") val results: List<TmdbCountryReleaseDatesDto>? = null
+)
+
+data class TmdbCountryReleaseDatesDto(
+    @SerializedName("iso_3166_1") val countryCode: String? = null,
+    @SerializedName("release_dates") val releaseDates: List<TmdbReleaseDateEntryDto>? = null
+)
+
+data class TmdbReleaseDateEntryDto(
+    @SerializedName("type") val type: Int? = null, // 1=Premiere, 2=Limited, 3=Theatrical, 4=Digital, 5=Physical, 6=TV
+    @SerializedName("release_date") val releaseDate: String? = null
 )
 
 data class TmdbNamedDto(
@@ -197,11 +212,11 @@ interface MediaApiService {
         @Query("page") page: Int = 1
     ): TmdbResponse<TmdbMediaDto>
 
-    // Single round-trip fetches cast, director, trailers, PNG logos, IMDb ID & recommendations!
+    // Single round-trip fetches cast, director, trailers, PNG logos, IMDb ID, recommendations & release_dates!
     @GET("movie/{id}")
     suspend fun getMovieDetail(
         @Path("id") id: String,
-        @Query("append_to_response") appendToResponse: String = "credits,videos,images,external_ids,recommendations",
+        @Query("append_to_response") appendToResponse: String = "credits,videos,images,external_ids,recommendations,release_dates",
         @Query("include_image_language") includeImageLanguage: String = "en,null"
     ): TmdbDetailDto
 
@@ -243,7 +258,9 @@ interface MediaApiService {
         @Query("with_genres") genreId: String?,
         @Query("page") page: Int = 1,
         @Query("sort_by") sortBy: String = "popularity.desc",
-        @Query("with_companies") companies: String? = null
+        @Query("with_companies") companies: String? = null,
+        @Query("with_release_type") releaseType: String? = null,
+        @Query("release_date.lte") releaseDateLte: String? = null
     ): TmdbResponse<TmdbMediaDto>
 
     @GET("discover/tv")

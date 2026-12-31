@@ -106,6 +106,8 @@ import android.view.SurfaceView
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.nate.core.data.player.MediaCacheHolder
+import com.nate.core.data.player.SkipSegmentFetcher
+import com.nate.core.data.player.SkipSegmentType
 import com.nate.core.data.player.StreamCache
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -161,6 +163,7 @@ fun PlayerScreen(
     val activeExternalSubtitleUrl by viewModel.activeExternalSubtitleUrl.collectAsState()
     val activeSubtitleCues by viewModel.activeSubtitleCues.collectAsState()
     val thumbnailCues by viewModel.thumbnailCues.collectAsState()
+    val skipSegments by viewModel.skipSegments.collectAsState()
     val subtitlesEnabled by viewModel.subtitlesEnabled.collectAsState()
     val subtitleToast by viewModel.subtitleToast.collectAsState()
     val isSubtitleDownloading by viewModel.isSubtitleDownloading.collectAsState()
@@ -184,6 +187,8 @@ fun PlayerScreen(
     val sleepTimerOptions = remember { listOf("Off", "30 min", "60 min", "90 min", "End of Episode") }
     var sleepTimerDeadlineMs by remember { mutableLongStateOf(0L) }
     var upNextDismissedForEp by remember(tmdbId, season, episode) { mutableStateOf(false) }
+    var dismissedSkipKeys by remember(tmdbId, season, episode) { mutableStateOf(setOf<String>()) }
+    var autoSkippedKeys by remember(tmdbId, season, episode) { mutableStateOf(setOf<String>()) }
     var videoResolutionLabel by remember(tmdbId, season, episode) { mutableStateOf("") }
     var videoCodecLabel by remember(tmdbId, season, episode) { mutableStateOf("") }
     var videoFps by remember(tmdbId, season, episode) { mutableStateOf(0f) }
@@ -251,12 +256,6 @@ fun PlayerScreen(
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             insetsController?.show(WindowInsetsCompat.Type.systemBars())
             insetsController?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-            // Reset focus/pointer state so TV mouse works smoothly after leaving the player
-            try {
-                activity?.currentFocus?.clearFocus()
-                window?.decorView?.isFocusable = true
-                window?.decorView?.isFocusableInTouchMode = true
-            } catch (_: Exception) {}
         }
     }
 
@@ -1521,6 +1520,76 @@ fun PlayerScreen(
                                 Text("Video: $videoResolutionLabel $videoCodecLabel$fpsStr", color = Color(0xFFD1D5DB), fontSize = 11.sp)
                             }
                             Text("Buffer: ${bufferedSec}s • Speed: ${playbackSpeed}x • Audio: ${playerSettings.audioMode}", color = Color(0xFFD1D5DB), fontSize = 11.sp)
+                        }
+                    }
+
+                    // 3-Tier Skip Intro / Recap / Outro Pill (one OK press to skip, optional Auto-Skip)
+                    val activeSkipSeg = if (isTvMedia) {
+                        SkipSegmentFetcher.findActiveSegment(skipSegments, currentPositionMs, durationMs)
+                    } else null
+                    val skipKey = activeSkipSeg?.let { "${it.type.name}_${it.startMs}" }
+
+                    LaunchedEffect(activeSkipSeg?.startMs, playerSettings.autoSkipIntro) {
+                        val seg = activeSkipSeg ?: return@LaunchedEffect
+                        val key = "${seg.type.name}_${seg.startMs}"
+                        if (playerSettings.autoSkipIntro && seg.type == SkipSegmentType.INTRO && key !in autoSkippedKeys) {
+                            autoSkippedKeys = autoSkippedKeys + key
+                            exoPlayer.seekTo(seg.endMs)
+                            currentPositionMs = seg.endMs
+                            android.widget.Toast.makeText(context, "Skipped intro", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
+                    if (activeSkipSeg != null && skipKey != null && skipKey !in dismissedSkipKeys && !isAnyDialogOpen) {
+                        val skipFocus = remember(skipKey) { FocusRequester() }
+                        LaunchedEffect(skipKey, showControls) {
+                            if (!showControls) {
+                                delay(120L)
+                                runCatching { skipFocus.requestFocus() }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 36.dp, bottom = if (showControls) 140.dp else 44.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    dismissedSkipKeys = dismissedSkipKeys + skipKey
+                                    if (activeSkipSeg.type == SkipSegmentType.OUTRO) {
+                                        viewModel.loadNextEpisode(context)
+                                    } else {
+                                        exoPlayer.seekTo(activeSkipSeg.endMs)
+                                        currentPositionMs = activeSkipSeg.endMs
+                                    }
+                                },
+                                modifier = Modifier
+                                    .focusRequester(skipFocus)
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown &&
+                                            (ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK ||
+                                                ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT)
+                                        ) {
+                                            dismissedSkipKeys = dismissedSkipKeys + skipKey
+                                            true
+                                        } else false
+                                    },
+                                colors = ButtonDefaults.colors(
+                                    containerColor = palette.railSurface.copy(alpha = 0.94f),
+                                    focusedContainerColor = palette.accent,
+                                    contentColor = Color.White,
+                                    focusedContentColor = palette.onAccent
+                                ),
+                                shape = ButtonDefaults.shape(RoundedCornerShape(10.dp))
+                            ) {
+                                val label = if (activeSkipSeg.type == SkipSegmentType.OUTRO) "Skip Outro • Next ›" else "${activeSkipSeg.type.label} ›"
+                                Text(
+                                    text = label,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                     }
 

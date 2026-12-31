@@ -47,6 +47,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -106,8 +107,9 @@ fun TvNavigationShell(
     }
     val allRoutes = remember { primaryItems + NavItem.Settings }
     val itemRequesters = remember { allRoutes.associate { it.route to FocusRequester() } }
+    val contentGroupRequester = remember { FocusRequester() }
 
-    // Smooth spring width expansion (zero reflow in content pane)
+    // Smooth spring width expansion
     val railWidth by animateDpAsState(
         targetValue = if (isRailOpen) 212.dp else 72.dp,
         animationSpec = spring(
@@ -117,16 +119,21 @@ fun TvNavigationShell(
         label = "rail_width"
     )
 
-    // Deterministically focus the currently active tab whenever the rail is explicitly opened
+    // Deterministically move focus to the active rail item when opened,
+    // and cleanly restore focus back to the exact movie/card when closed.
     LaunchedEffect(isRailOpen) {
         if (isRailOpen) {
             delay(40L)
             try {
                 (itemRequesters[currentRoute] ?: drawerFocusRequester).requestFocus()
             } catch (_: Exception) {
-                try {
-                    drawerFocusRequester.requestFocus()
-                } catch (_: Exception) {}
+                runCatching { drawerFocusRequester.requestFocus() }
+            }
+        } else {
+            delay(40L)
+            val restored = runCatching { contentGroupRequester.requestFocus(); true }.getOrDefault(false)
+            if (!restored) {
+                runCatching { contentFocusRequester.requestFocus() }
             }
         }
     }
@@ -136,16 +143,18 @@ fun TvNavigationShell(
             .fillMaxSize()
             .background(palette.appBackground)
     ) {
-        // 1. Main Content Container — strict focusGroup + hard lock when rail is open
-        // so D-Pad navigation and scrolling can NEVER hit movies while the rail is expanded.
+        // 1. Main Content Container — slides cleanly beside expanded rail (NO overlap!),
+        // and uses focusRestorer so DPAD_RIGHT returns straight to your last focused movie.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 72.dp)
+                .padding(start = railWidth)
                 .background(palette.appBackground)
+                .focusRequester(contentGroupRequester)
+                .focusRestorer { contentFocusRequester }
                 .focusProperties { canFocus = !isRailOpen }
                 .onPreviewKeyEvent {
-                    // Consume all key events targeting the content pane while rail is expanded
+                    // Prevent scrolling movies behind the rail while navigating the rail itself
                     isRailOpen
                 }
                 .focusGroup()
@@ -177,12 +186,13 @@ fun TvNavigationShell(
             }
         }
 
-        // Subtle scrim behind expanded rail (clickable for air-mouse / touch)
+        // Clickable scrim area over the content pane when expanded (closes rail on air-mouse/touch)
         if (isRailOpen) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.50f))
+                    .padding(start = railWidth)
+                    .background(Color.Black.copy(alpha = 0.25f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -345,10 +355,9 @@ private fun NavRailRow(
             .fillMaxWidth()
             .height(54.dp)
             .focusProperties {
-                // Hard lock: rail NEVER steals focus unless explicitly opened!
+                // Only accept focus when rail is open; let DPAD_RIGHT hand off cleanly via onCloseRail() + focusRestorer
                 canFocus = isRailExpanded
                 if (isRailExpanded) {
-                    right = contentFocusRequester
                     if (upRequester != null) up = upRequester
                     if (downRequester != null) down = downRequester
                 }

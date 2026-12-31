@@ -1,8 +1,14 @@
 package com.nate.core.domain.util
 
+import com.nate.core.data.api.TmdbCountryReleaseDatesDto
+import com.nate.core.data.api.TmdbReleaseDateEntryDto
+import com.nate.core.data.api.TmdbReleaseDatesResponse
 import com.nate.core.domain.model.MediaItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 
 class CatalogFilterTest {
 
@@ -48,5 +54,49 @@ class CatalogFilterTest {
         )
         val sorted = CatalogFilter.sortNewestFirst(items)
         assertEquals(listOf("newest", "mid", "old"), sorted.map { it.tmdbId })
+    }
+
+    @Test
+    fun theatricalOnlyMovieIsNotVerifiedDigitalHd() {
+        val today = LocalDate.of(2026, 12, 31)
+        val releaseDates = TmdbReleaseDatesResponse(
+            results = listOf(
+                TmdbCountryReleaseDatesDto(
+                    countryCode = "US",
+                    releaseDates = listOf(
+                        TmdbReleaseDateEntryDto(type = 3, releaseDate = "2026-12-18T00:00:00.000Z")
+                    )
+                )
+            )
+        )
+        assertFalse(CatalogFilter.isVerifiedDigitalOrTvRelease(releaseDates, "2026-12-18", today))
+    }
+
+    @Test
+    fun digitalAndTvBroadcastReleasesAreVerifiedHd() {
+        val today = LocalDate.of(2026, 12, 31)
+        val digital = TmdbReleaseDatesResponse(
+            results = listOf(
+                TmdbCountryReleaseDatesDto(
+                    countryCode = "US",
+                    releaseDates = listOf(
+                        TmdbReleaseDateEntryDto(type = 3, releaseDate = "2026-12-01T00:00:00.000Z"),
+                        TmdbReleaseDateEntryDto(type = 4, releaseDate = "2026-12-25T00:00:00.000Z")
+                    )
+                )
+            )
+        )
+        val tvBroadcast = TmdbReleaseDatesResponse(
+            results = listOf(
+                TmdbCountryReleaseDatesDto(
+                    countryCode = "GB",
+                    releaseDates = listOf(
+                        TmdbReleaseDateEntryDto(type = 6, releaseDate = "2026-12-20T00:00:00.000Z")
+                    )
+                )
+            )
+        )
+        assertTrue(CatalogFilter.isVerifiedDigitalOrTvRelease(digital, "2026-12-01", today))
+        assertTrue(CatalogFilter.isVerifiedDigitalOrTvRelease(tvBroadcast, "2026-12-20", today))
     }
 }

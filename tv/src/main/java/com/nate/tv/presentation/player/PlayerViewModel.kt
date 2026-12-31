@@ -10,6 +10,8 @@ import com.nate.core.data.local.PlayerPreferences
 import com.nate.core.data.local.PlayerSettings
 import com.nate.core.data.player.InternetArchiveProvider
 import com.nate.core.data.player.ProviderHealthTracker
+import com.nate.core.data.player.SkipSegment
+import com.nate.core.data.player.SkipSegmentFetcher
 import com.nate.core.data.player.StreamCache
 import com.nate.core.data.player.StreamFallbackManager
 import com.nate.core.data.player.SubtitleCue
@@ -79,6 +81,9 @@ class PlayerViewModel @Inject constructor(
     private val _thumbnailCues = MutableStateFlow<List<ThumbnailCue>>(emptyList())
     val thumbnailCues: StateFlow<List<ThumbnailCue>> = _thumbnailCues.asStateFlow()
 
+    private val _skipSegments = MutableStateFlow<List<SkipSegment>>(emptyList())
+    val skipSegments: StateFlow<List<SkipSegment>> = _skipSegments.asStateFlow()
+
     private val _subtitlesEnabled = MutableStateFlow(true)
     val subtitlesEnabled: StateFlow<Boolean> = _subtitlesEnabled.asStateFlow()
 
@@ -121,6 +126,7 @@ class PlayerViewModel @Inject constructor(
     private var subtitleFetchJob: Job? = null
     private var subtitleDownloadJob: Job? = null
     private var thumbnailDownloadJob: Job? = null
+    private var skipSegmentFetchJob: Job? = null
     private var lastNextEpisodeTime: Long = 0L
     private var hasAppliedInitialPrefs: Boolean = false
     private var cachedImdbId: String? = null
@@ -172,6 +178,7 @@ class PlayerViewModel @Inject constructor(
         subtitleFetchJob?.cancel()
         subtitleDownloadJob?.cancel()
         thumbnailDownloadJob?.cancel()
+        skipSegmentFetchJob?.cancel()
         streamExtractor?.release()
         streamExtractor = null
         _extractorWebView.value = null
@@ -181,6 +188,7 @@ class PlayerViewModel @Inject constructor(
         _activeExternalSubtitleUrl.value = null
         _activeSubtitleCues.value = emptyList()
         _thumbnailCues.value = emptyList()
+        _skipSegments.value = emptyList()
         _subtitleDelayMs.value = 0L
         _subtitleToast.value = null
         _isSubtitleDownloading.value = false
@@ -232,8 +240,11 @@ class PlayerViewModel @Inject constructor(
         val cacheKey = StreamCache.buildKey(tmdbId, type, season, episode)
         AppLogger.player("loadMedia: tmdbId=$tmdbId, type=$type, season=$season, episode=$episode, resumeMs=$resumePositionMs")
 
-        // Kick off non-blocking automatic subtitle download in parallel for ALL movies & TV series
+        // Kick off non-blocking automatic subtitle download & Skip Intro lookup in parallel
         startAutoSubtitleFetch(tmdbId, isTv, if (isTv) sNum else null, if (isTv) epNum else null, cachedImdbId)
+        if (isTv) {
+            startSkipSegmentFetch(tmdbId, cachedImdbId, sNum, epNum)
+        }
 
         _uiState.value = PlayerUiState.Sniffing(
             title = if (mediaTitle.isNotBlank()) mediaTitle else "Loading...",
@@ -303,6 +314,12 @@ class PlayerViewModel @Inject constructor(
                         mediaTitle = mediaDetail.title
                         posterUrl = mediaDetail.posterPath
                         cachedImdbId = full.imdbId
+                        if (!isTv && !full.isDigitalHdRelease) {
+                            showSubtitleToast("Heads up: not digitally released yet (may be CAM)", isError = true)
+                        }
+                        if (isTv && _skipSegments.value.isEmpty() && full.imdbId != null) {
+                            startSkipSegmentFetch(tmdbId, full.imdbId, sNum, epNum)
+                        }
                         if (isTv && (seasonNumbers.isEmpty() || totalSeasons <= 0)) {
                             val validSeasons = full.seasons
                                 .map { it.seasonNumber }
@@ -356,6 +373,21 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    private fun startSkipSegmentFetch(
+        tmdbId: String,
+        imdbId: String?,
+        season: Int,
+        episode: Int
+    ) {
+        skipSegmentFetchJob?.cancel()
+        skipSegmentFetchJob = viewModelScope.launch {
+            val segments = SkipSegmentFetcher.fetchSegments(tmdbId, imdbId, season, episode)
+            if (segments.isNotEmpty()) {
+                _skipSegments.value = segments
+            }
+        }
+    }
+
     private fun showSubtitleToast(message: String, isError: Boolean = false) {
         _subtitleToast.value = SubtitleStatusToast(
             id = System.nanoTime(),
@@ -403,6 +435,14 @@ class PlayerViewModel @Inject constructor(
                                 _activeSubtitleCues.value = cues
                                 AppLogger.i("SUBTITLES", "Auto-loaded ${cues.size} cues for ${candidate.label}")
                                 showSubtitleToast("Subtitle downloaded successfully • ${candidate.label}")
+                                // Tier 2 Skip Intro fallback: detect opening/recap markers from subtitles if community DB had none
+                                if (isTv && _skipSegments.value.isEmpty()) {
+                                    val detected = SkipSegmentFetcher.detectFromSubtitles(cues)
+                                    if (detected.isNotEmpty()) {
+                                        _skipSegments.value = detected
+                                        AppLogger.i("SKIP", "Detected ${detected.size} skip segment(s) from subtitles")
+                                    }
+                                }
                             }
                             break
                         }
@@ -1075,6 +1115,8 @@ class PlayerViewModel @Inject constructor(
         subtitleDownloadJob = null
         thumbnailDownloadJob?.cancel()
         thumbnailDownloadJob = null
+        skipSegmentFetchJob?.cancel()
+        skipSegmentFetchJob = null
         _extractorWebView.value = null
         streamExtractor?.release()
         streamExtractor = null
@@ -1085,6 +1127,7 @@ class PlayerViewModel @Inject constructor(
         _activeExternalSubtitleUrl.value = null
         _activeSubtitleCues.value = emptyList()
         _thumbnailCues.value = emptyList()
+        _skipSegments.value = emptyList()
         _subtitleToast.value = null
         _isSubtitleDownloading.value = false
         userManuallySelectedSubtitle = false

@@ -77,7 +77,9 @@ data class MediaDetail(
     val logoPath: String? = null,
     val trailerKey: String? = null,
     val director: String? = null,
-    val watchProviders: List<WatchProviderInfo> = emptyList()
+    val watchProviders: List<WatchProviderInfo> = emptyList(),
+    val isDigitalHdRelease: Boolean = true,
+    val releaseStatus: String = "HD" // "HD" or "IN THEATERS"
 ) : Parcelable
 
 @Immutable

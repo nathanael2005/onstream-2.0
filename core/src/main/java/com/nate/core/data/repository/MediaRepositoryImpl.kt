@@ -88,27 +88,50 @@ class MediaRepositoryImpl @Inject constructor(
         categories
     }
 
+    private fun todayIso(): String = runCatching { java.time.LocalDate.now().toString() }.getOrDefault("2026-12-31")
+
     override suspend fun getMoviesCategories(): List<Category> = withContext(Dispatchers.IO) {
         val categories = mutableListOf<Category>()
+        val today = todayIso()
         try {
             coroutineScope {
-                val popularDeferred = async { runCatching { apiService.getPopularMovies().results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                val digitalNewDeferred = async {
+                    runCatching {
+                        apiService.getDiscoverMovies(
+                            genreId = null,
+                            page = 1,
+                            sortBy = "primary_release_date.desc",
+                            releaseType = "4|5|6",
+                            releaseDateLte = today
+                        ).results.map { it.toDomain("movie") }
+                    }.getOrDefault(emptyList())
+                }
+                val popularDeferred = async {
+                    runCatching {
+                        apiService.getDiscoverMovies(
+                            genreId = null,
+                            page = 1,
+                            sortBy = "popularity.desc",
+                            releaseType = "4|5|6",
+                            releaseDateLte = today
+                        ).results.map { it.toDomain("movie") }
+                    }.getOrDefault(emptyList())
+                }
                 val topRatedDeferred = async { runCatching { apiService.getTopRatedMovies().results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
-                val nowPlayingDeferred = async { runCatching { apiService.getNowPlayingMovies().results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
-                val actionDeferred = async { runCatching { apiService.getDiscoverMovies("28").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
-                val scifiDeferred = async { runCatching { apiService.getDiscoverMovies("878").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
-                val comedyDeferred = async { runCatching { apiService.getDiscoverMovies("35").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                val actionDeferred = async { runCatching { apiService.getDiscoverMovies("28", releaseType = "4|5|6", releaseDateLte = today).results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                val scifiDeferred = async { runCatching { apiService.getDiscoverMovies("878", releaseType = "4|5|6", releaseDateLte = today).results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                val comedyDeferred = async { runCatching { apiService.getDiscoverMovies("35", releaseType = "4|5|6", releaseDateLte = today).results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
 
+                val digitalNew = digitalNewDeferred.await()
                 val popular = popularDeferred.await()
                 val topRated = topRatedDeferred.await()
-                val nowPlaying = nowPlayingDeferred.await()
                 val action = actionDeferred.await()
                 val scifi = scifiDeferred.await()
                 val comedy = comedyDeferred.await()
 
-                if (popular.isNotEmpty()) categories.add(Category(id = "popular_movies", name = "Popular Movies", items = popular))
+                if (digitalNew.isNotEmpty()) categories.add(Category(id = "digital_hd_movies", name = "New Digital HD Releases", items = digitalNew))
+                if (popular.isNotEmpty()) categories.add(Category(id = "popular_movies", name = "Popular HD Movies", items = popular))
                 if (topRated.isNotEmpty()) categories.add(Category(id = "top_rated_movies", name = "Top Rated Movies", items = topRated))
-                if (nowPlaying.isNotEmpty()) categories.add(Category(id = "now_playing_movies", name = "Now Playing in Theaters", items = nowPlaying))
                 if (action.isNotEmpty()) categories.add(Category(id = "action_movies", name = "Action Blockbusters", items = action))
                 if (scifi.isNotEmpty()) categories.add(Category(id = "scifi_movies", name = "Sci-Fi & Fantasy", items = scifi))
                 if (comedy.isNotEmpty()) categories.add(Category(id = "comedy_movies", name = "Comedy Hits", items = comedy))
@@ -188,44 +211,45 @@ class MediaRepositoryImpl @Inject constructor(
     }
 
     override suspend fun discoverCategory(categoryId: String, page: Int): List<MediaItem> = withContext(Dispatchers.IO) {
+        val today = todayIso()
         try {
             coroutineScope {
                 when (categoryId) {
                     "action" -> {
-                        val m = async { runCatching { apiService.getDiscoverMovies("28", page, "popularity.desc").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val m = async { runCatching { apiService.getDiscoverMovies("28", page, "popularity.desc", releaseType = "4|5|6", releaseDateLte = today).results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
                         val t = async { runCatching { apiService.getDiscoverTv("10759", page, "popularity.desc").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
                         (m.await() + t.await())
                     }
                     "marvel" -> {
-                        val m = async { runCatching { apiService.getDiscoverMovies(null, page, "popularity.desc", companies = "420").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val m = async { runCatching { apiService.getDiscoverMovies(null, page, "popularity.desc", companies = "420", releaseType = "4|5|6", releaseDateLte = today).results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
                         val t = async { runCatching { apiService.getDiscoverTv(null, page, "popularity.desc", companies = "420").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
                         (m.await() + t.await())
                     }
                     "scifi" -> {
-                        val m = async { runCatching { apiService.getDiscoverMovies("878", page, "popularity.desc").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val m = async { runCatching { apiService.getDiscoverMovies("878", page, "popularity.desc", releaseType = "4|5|6", releaseDateLte = today).results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
                         val t = async { runCatching { apiService.getDiscoverTv("10765", page, "popularity.desc").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
                         (m.await() + t.await())
                     }
                     "comedy" -> {
-                        val m = async { runCatching { apiService.getDiscoverMovies("35", page, "popularity.desc").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val m = async { runCatching { apiService.getDiscoverMovies("35", page, "popularity.desc", releaseType = "4|5|6", releaseDateLte = today).results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
                         val t = async { runCatching { apiService.getDiscoverTv("35", page, "popularity.desc").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
                         (m.await() + t.await())
                     }
                     "thriller" -> {
-                        val m = async { runCatching { apiService.getDiscoverMovies("53", page, "popularity.desc").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val m = async { runCatching { apiService.getDiscoverMovies("53", page, "popularity.desc", releaseType = "4|5|6", releaseDateLte = today).results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
                         val t = async { runCatching { apiService.getDiscoverTv("9648", page, "popularity.desc").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
                         (m.await() + t.await())
                     }
                     "anime" -> {
-                        val m = async { runCatching { apiService.getDiscoverMovies("16", page, "popularity.desc").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val m = async { runCatching { apiService.getDiscoverMovies("16", page, "popularity.desc", releaseType = "4|5|6", releaseDateLte = today).results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
                         val t = async { runCatching { apiService.getDiscoverTv("16", page, "popularity.desc").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
                         (m.await() + t.await())
                     }
                     "horror" -> {
-                        apiService.getDiscoverMovies("27", page, "popularity.desc").results.map { it.toDomain("movie") }
+                        apiService.getDiscoverMovies("27", page, "popularity.desc", releaseType = "4|5|6", releaseDateLte = today).results.map { it.toDomain("movie") }
                     }
                     "drama" -> {
-                        val m = async { runCatching { apiService.getDiscoverMovies("18", page, "popularity.desc").results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
+                        val m = async { runCatching { apiService.getDiscoverMovies("18", page, "popularity.desc", releaseType = "4|5|6", releaseDateLte = today).results.map { it.toDomain("movie") } }.getOrDefault(emptyList()) }
                         val t = async { runCatching { apiService.getDiscoverTv("18", page, "popularity.desc").results.map { it.toDomain("tv") } }.getOrDefault(emptyList()) }
                         (m.await() + t.await())
                     }
@@ -316,6 +340,15 @@ class MediaRepositoryImpl @Inject constructor(
                 ?.firstOrNull()
                 ?.key
 
+            val isDigitalHd = if (isTv) {
+                true
+            } else {
+                com.nate.core.domain.util.CatalogFilter.isVerifiedDigitalOrTvRelease(
+                    releaseDates = dto.releaseDates,
+                    fallbackReleaseDate = dto.releaseDate
+                )
+            }
+
             com.nate.core.domain.model.MediaDetail(
                 mediaItem = mediaItem,
                 numberOfSeasons = dto.numberOfSeasons ?: seasonsInfo.size,
@@ -331,7 +364,9 @@ class MediaRepositoryImpl @Inject constructor(
                 imdbId = imdbId,
                 logoPath = logoPath,
                 trailerKey = trailerKey,
-                director = directorName
+                director = directorName,
+                isDigitalHdRelease = isDigitalHd,
+                releaseStatus = if (isDigitalHd) "HD" else "IN THEATERS"
             )
         } catch (_: Exception) {
             val baseItem = getMediaDetail(type, tmdbId)

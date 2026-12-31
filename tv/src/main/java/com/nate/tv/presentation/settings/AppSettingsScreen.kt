@@ -507,6 +507,14 @@ fun AppSettingsScreen(
                         }
                     )
                     SettingsOptionRow(
+                        label = "Auto-Skip Intro (TV Series)",
+                        value = if (settings.autoSkipIntro) "On" else "Off",
+                        onOpenRail = onOpenRail,
+                        onClick = {
+                            scope.launch { prefs.update { it.copy(autoSkipIntro = !it.autoSkipIntro) } }
+                        }
+                    )
+                    SettingsOptionRow(
                         label = "Default Playback Speed",
                         value = "${settings.defaultPlaybackSpeed}x",
                         onOpenRail = onOpenRail,

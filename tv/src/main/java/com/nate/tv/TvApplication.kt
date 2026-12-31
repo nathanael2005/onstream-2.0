@@ -8,6 +8,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import com.nate.core.data.player.ProviderHealthTracker
+import com.nate.core.data.player.SkipSegmentFetcher
 import com.nate.core.data.player.SubtitleFetcher
 import dagger.hilt.android.HiltAndroidApp
 import okhttp3.OkHttpClient
@@ -27,8 +28,9 @@ class TvApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
 
-        // Wire single shared HTTP pool into SubtitleFetcher, WebViewStreamExtractor & AppUpdater
+        // Wire single shared HTTP pool into SubtitleFetcher, SkipSegmentFetcher, WebViewStreamExtractor & AppUpdater
         SubtitleFetcher.attachSharedClient(sharedBaseClient)
+        SkipSegmentFetcher.attachSharedClient(sharedBaseClient)
         com.nate.tv.presentation.player.extractor.WebViewStreamExtractor.attachSharedClient(sharedBaseClient)
         com.nate.tv.updater.AppUpdater.attachSharedClient(sharedBaseClient)
         ProviderHealthTracker.init(this)

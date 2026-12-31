@@ -610,14 +610,16 @@ fun MediaDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
+                                            val isHd = isTv || detail.isDigitalHdRelease
+                                            val badgeColor = if (isHd) Color.White else Color(0xFFF59E0B)
                                             Box(
                                                 modifier = Modifier
-                                                    .border(1.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(3.dp))
+                                                    .border(1.dp, badgeColor.copy(alpha = 0.85f), RoundedCornerShape(3.dp))
                                                     .padding(horizontal = 6.dp, vertical = 1.dp)
                                             ) {
                                                 Text(
-                                                    text = "HD",
-                                                    color = Color.White,
+                                                    text = if (isHd) "HD" else "IN THEATERS",
+                                                    color = badgeColor,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold
                                                 )

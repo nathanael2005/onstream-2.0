@@ -255,17 +255,40 @@ fun SearchScreen(
                         fontWeight = FontWeight.Bold
                     )
                     var isClearFocused by remember { mutableStateOf(false) }
-                    Text(
-                        text = "Clear",
-                        color = if (isClearFocused) palette.accent else Color(0xFF9CA3AF),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isClearFocused) palette.accent else palette.railSurface)
+                            .border(
+                                width = if (isClearFocused) 1.5.dp else 1.dp,
+                                color = if (isClearFocused) Color.White else Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(6.dp)
+                            )
                             .onFocusChanged { isClearFocused = it.isFocused || it.hasFocus }
-                            .clickable { viewModel.clearHistory() }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                            .onPreviewKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown &&
+                                    (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                                        event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ENTER)
+                                ) {
+                                    viewModel.clearHistory()
+                                    runCatching { keyboardAnchor.requestFocus() }
+                                    true
+                                } else false
+                            }
+                            .clickable {
+                                viewModel.clearHistory()
+                                runCatching { keyboardAnchor.requestFocus() }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Clear",
+                            color = if (isClearFocused) palette.onAccent else Color(0xFFD1D5DB),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
