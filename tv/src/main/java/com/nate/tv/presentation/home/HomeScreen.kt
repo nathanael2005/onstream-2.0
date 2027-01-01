@@ -183,6 +183,12 @@ fun HomeScreen(
                     activeHeroState.value = pendingHeroState.value
                 }
 
+                // Request visible focus directly on the Hero Play button once Home content mounts
+                LaunchedEffect(Unit) {
+                    kotlinx.coroutines.delay(100L)
+                    runCatching { contentFocusRequester.requestFocus() }
+                }
+
                 LazyColumn(
                     state = listState,
                     modifier = Modifier

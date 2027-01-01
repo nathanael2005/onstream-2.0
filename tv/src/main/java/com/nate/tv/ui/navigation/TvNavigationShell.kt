@@ -47,7 +47,6 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -107,7 +106,7 @@ fun TvNavigationShell(
     }
     val allRoutes = remember { primaryItems + NavItem.Settings }
     val itemRequesters = remember { allRoutes.associate { it.route to FocusRequester() } }
-    val contentGroupRequester = remember { FocusRequester() }
+    var wasRailOpen by remember { mutableStateOf(false) }
 
     // Smooth spring width expansion
     val railWidth by animateDpAsState(
@@ -119,22 +118,20 @@ fun TvNavigationShell(
         label = "rail_width"
     )
 
-    // Deterministically move focus to the active rail item when opened,
-    // and cleanly restore focus back to the exact movie/card when closed.
+    // Deterministically move focus directly onto a real focusable node (never onto an outer Box!)
     LaunchedEffect(isRailOpen) {
         if (isRailOpen) {
-            delay(40L)
+            wasRailOpen = true
+            delay(50L)
             try {
                 (itemRequesters[currentRoute] ?: drawerFocusRequester).requestFocus()
             } catch (_: Exception) {
                 runCatching { drawerFocusRequester.requestFocus() }
             }
-        } else {
-            delay(40L)
-            val restored = runCatching { contentGroupRequester.requestFocus(); true }.getOrDefault(false)
-            if (!restored) {
-                runCatching { contentFocusRequester.requestFocus() }
-            }
+        } else if (wasRailOpen) {
+            wasRailOpen = false
+            delay(80L)
+            runCatching { contentFocusRequester.requestFocus() }
         }
     }
 
@@ -143,20 +140,14 @@ fun TvNavigationShell(
             .fillMaxSize()
             .background(palette.appBackground)
     ) {
-        // 1. Main Content Container — slides cleanly beside expanded rail (NO overlap!),
-        // and uses focusRestorer so DPAD_RIGHT returns straight to your last focused movie.
+        // 1. Main Content Container — slides cleanly beside expanded rail (NO overlap!).
+        // Only intercepts keys while rail is expanded; never grabs focus onto the Box itself.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(start = railWidth)
                 .background(palette.appBackground)
-                .focusRequester(contentGroupRequester)
-                .focusRestorer { contentFocusRequester }
-                .focusProperties { canFocus = !isRailOpen }
-                .onPreviewKeyEvent {
-                    // Prevent scrolling movies behind the rail while navigating the rail itself
-                    isRailOpen
-                }
+                .onPreviewKeyEvent { isRailOpen }
                 .focusGroup()
         ) {
             content()
