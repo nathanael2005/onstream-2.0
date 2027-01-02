@@ -146,6 +146,7 @@ fun PlayerScreen(
     season: Int?,
     episode: Int?,
     forceStartFromBeginning: Boolean = false,
+    onNavigateToEpisode: ((season: Int, episode: Int) -> Unit)? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -226,19 +227,31 @@ fun PlayerScreen(
     val rootFocusRequester = remember { FocusRequester() }
     val controlsFocusRequester = remember { FocusRequester() }
 
-    // Intercept Back Button: close web inspector -> close dialogs -> hide controls -> exit
-    BackHandler(enabled = showWebInspector || isAnyDialogOpen || showControls) {
-        if (showWebInspector) {
-            showWebInspector = false
-        } else if (isAnyDialogOpen) {
-            showSettingsDialog = false
-            showQualityDialog = false
-            showSubtitleDialog = false
-            showAudioDialog = false
-            showServerDialog = false
-            showEpisodesDialog = false
-        } else if (showControls) {
-            showControls = false
+    // Single deterministic, state-aware Back handler for the entire PlayerScreen:
+    // 1. Web inspector open -> close inspector
+    // 2. Any player dialog open -> close dialog
+    // 3. Ready playback with controls visible -> hide controls only (video keeps playing)
+    // 4. Controls hidden (or non-Ready states like Loading/Error/WebView) -> exit player immediately
+    val isInReadyPlayback = uiState is PlayerUiState.Ready
+    BackHandler(enabled = true) {
+        when {
+            showWebInspector -> {
+                showWebInspector = false
+            }
+            isAnyDialogOpen -> {
+                showSettingsDialog = false
+                showQualityDialog = false
+                showSubtitleDialog = false
+                showAudioDialog = false
+                showServerDialog = false
+                showEpisodesDialog = false
+            }
+            isInReadyPlayback && showControls -> {
+                showControls = false
+            }
+            else -> {
+                onBack()
+            }
         }
     }
 
@@ -819,14 +832,14 @@ fun PlayerScreen(
                                 viewModel.updateDuration(dur)
                             }
 
-                            // Auto-advance to next episode once when video completes (and clear finished resume)
+                            // Auto-advance to next episode once when video completes (and keep show in Continue Watching)
                             if (playbackState == Player.STATE_ENDED && !hasTriggeredEnded) {
                                 hasTriggeredEnded = true
                                 val finalDur = exoPlayer.duration.coerceAtLeast(0L)
                                 if (finalDur > 0L) {
                                     viewModel.saveResume(finalDur, finalDur)
                                 }
-                                viewModel.loadNextEpisode(context)
+                                viewModel.loadNextEpisode(context, onNavigateToEpisode)
                             }
                         }
 
@@ -1175,7 +1188,7 @@ fun PlayerScreen(
                         },
                         onNextEpisode = {
                             userActivityTrigger++
-                            viewModel.loadNextEpisode(context)
+                            viewModel.loadNextEpisode(context, onNavigateToEpisode)
                         },
                         onToggleAspectRatio = {
                             userActivityTrigger++
@@ -1208,6 +1221,11 @@ fun PlayerScreen(
                             if (event.type == KeyEventType.KeyDown) {
                                 val keyCode = event.nativeKeyEvent.keyCode
 
+                                // Never consume Back or reset the auto-hide timer — PlayerScreen's BackHandler owns Back.
+                                if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                                    return@onPreviewKeyEvent false
+                                }
+
                                 // Dedicated Remote Hardware Media Keys: seek continuously without locking out
                                 when (keyCode) {
                                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
@@ -1237,13 +1255,13 @@ fun PlayerScreen(
                                     }
                                     KeyEvent.KEYCODE_CHANNEL_UP -> {
                                         if (isTvMedia) {
-                                            viewModel.loadNextEpisode(context)
+                                            viewModel.loadNextEpisode(context, onNavigateToEpisode)
                                             return@onPreviewKeyEvent true
                                         }
                                     }
                                     KeyEvent.KEYCODE_CHANNEL_DOWN -> {
                                         if (isTvMedia) {
-                                            viewModel.loadPreviousEpisode(context)
+                                            viewModel.loadPreviousEpisode(context, onNavigateToEpisode)
                                             return@onPreviewKeyEvent true
                                         }
                                     }
@@ -1260,7 +1278,12 @@ fun PlayerScreen(
                                 }
 
                                 // When controls are HIDDEN: Left/Right seek continuously without opening full overlay!
+                                // If Skip Intro / Recap / Outro pill is visible, OK/ENTER skips immediately instead of just waking controls.
                                 if (!showControls) {
+                                    val visibleSkip = if (isTvMedia && !isAnyDialogOpen) {
+                                        SkipSegmentFetcher.findActiveSegment(skipSegments, currentPositionMs, durationMs)
+                                            ?.takeIf { "${it.type.name}_${it.startMs}" !in dismissedSkipKeys }
+                                    } else null
                                     when (keyCode) {
                                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                             performSeekBy(10_000L)
@@ -1271,7 +1294,25 @@ fun PlayerScreen(
                                             true
                                         }
                                         KeyEvent.KEYCODE_DPAD_CENTER,
-                                        KeyEvent.KEYCODE_ENTER,
+                                        KeyEvent.KEYCODE_ENTER -> {
+                                            if (visibleSkip != null) {
+                                                val key = "${visibleSkip.type.name}_${visibleSkip.startMs}"
+                                                if (visibleSkip.type == SkipSegmentType.OUTRO) {
+                                                    dismissedSkipKeys = dismissedSkipKeys + key
+                                                    viewModel.loadNextEpisode(context, onNavigateToEpisode)
+                                                } else {
+                                                    exoPlayer.seekTo(visibleSkip.endMs)
+                                                    currentPositionMs = visibleSkip.endMs
+                                                    dismissedSkipKeys = dismissedSkipKeys + key
+                                                    val msg = if (visibleSkip.type == SkipSegmentType.RECAP) "Skipped recap" else "Skipped intro"
+                                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                            } else {
+                                                userActivityTrigger++
+                                                showControls = true
+                                            }
+                                            true
+                                        }
                                         KeyEvent.KEYCODE_DPAD_UP,
                                         KeyEvent.KEYCODE_DPAD_DOWN -> {
                                             userActivityTrigger++
@@ -1555,25 +1596,19 @@ fun PlayerScreen(
                         ) {
                             Button(
                                 onClick = {
-                                    dismissedSkipKeys = dismissedSkipKeys + skipKey
                                     if (activeSkipSeg.type == SkipSegmentType.OUTRO) {
-                                        viewModel.loadNextEpisode(context)
+                                        dismissedSkipKeys = dismissedSkipKeys + skipKey
+                                        viewModel.loadNextEpisode(context, onNavigateToEpisode)
                                     } else {
                                         exoPlayer.seekTo(activeSkipSeg.endMs)
                                         currentPositionMs = activeSkipSeg.endMs
+                                        dismissedSkipKeys = dismissedSkipKeys + skipKey
+                                        val msg = if (activeSkipSeg.type == SkipSegmentType.RECAP) "Skipped recap" else "Skipped intro"
+                                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 modifier = Modifier
-                                    .focusRequester(skipFocus)
-                                    .onPreviewKeyEvent { ev ->
-                                        if (ev.type == KeyEventType.KeyDown &&
-                                            (ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK ||
-                                                ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT)
-                                        ) {
-                                            dismissedSkipKeys = dismissedSkipKeys + skipKey
-                                            true
-                                        } else false
-                                    },
+                                    .focusRequester(skipFocus),
                                 colors = ButtonDefaults.colors(
                                     containerColor = palette.railSurface.copy(alpha = 0.94f),
                                     focusedContainerColor = palette.accent,
@@ -1630,7 +1665,7 @@ fun PlayerScreen(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Button(
-                                    onClick = { viewModel.loadNextEpisode(context) },
+                                    onClick = { viewModel.loadNextEpisode(context, onNavigateToEpisode) },
                                     colors = ButtonDefaults.colors(
                                         containerColor = palette.accent,
                                         focusedContainerColor = Color.White,

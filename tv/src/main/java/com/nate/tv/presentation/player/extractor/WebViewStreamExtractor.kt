@@ -1133,6 +1133,7 @@ class WebViewStreamExtractor(
     private fun finalizeAndExtractStream(mediaUrl: String, headers: Map<String, String>) {
         stopPeriodicNativeTaps()
         timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        deadCheckRunnable?.let { mainHandler.removeCallbacks(it) }
 
         val candidate = embedSources.getOrNull(currentAttemptIndex) ?: embedSources.first()
         val format = when {
@@ -1596,8 +1597,12 @@ class WebViewStreamExtractor(
         deadCheckRunnable?.let { mainHandler.removeCallbacks(it) }
         stopPeriodicNativeTaps()
         ioScope.cancel()
-        mainHandler.post {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             resetWebViewToIdle()
+        } else {
+            mainHandler.post {
+                resetWebViewToIdle()
+            }
         }
     }
 

@@ -35,6 +35,9 @@ object SkipSegmentFetcher {
     private const val MIN_SEGMENT_MS = 10_000L
     private const val MAX_SEGMENT_MS = 180_000L
     private const val MAX_INTRO_START_MS = 7 * 60_000L
+    private const val PRE_DIALOGUE_LEAD_MS = 5_000L
+    private const val ALIGN_LOOKBACK_MS = 10_000L
+    private const val ALIGN_LOOKAHEAD_MS = 25_000L
 
     private val cache = ConcurrentHashMap<String, List<SkipSegment>>()
 
@@ -184,7 +187,51 @@ object SkipSegmentFetcher {
             validateSegment(SkipSegment(SkipSegmentType.RECAP, recapCue.startMs, recapEnd, source = "subtitles"))?.let(out::add)
         }
 
-        return out
+        return alignIntroEndWithSubtitles(out, cues)
+    }
+
+    private fun isMusicOrMarkerCue(cue: SubtitleCue): Boolean {
+        val text = cue.text.trim()
+        if (text.isEmpty()) return true
+        val lower = text.lowercase()
+        if (text.contains("♪") || text.contains("♫")) return true
+        val markers = listOf(
+            "theme music", "opening theme", "intro music", "main title",
+            "ending theme", "instrumental", "[music]", "(music)",
+            "[theme", "(theme", "♪", "♫"
+        )
+        return markers.any { lower.contains(it) }
+    }
+
+    /**
+     * Aligns INTRO end times to 5 seconds before the first real dialogue subtitle cue
+     * after the music/intro ends, preventing skips from cutting into speech or missing the
+     * opening seconds of the scene.
+     */
+    fun alignIntroEndWithSubtitles(
+        segments: List<SkipSegment>,
+        cues: List<SubtitleCue>
+    ): List<SkipSegment> {
+        if (segments.isEmpty() || cues.isEmpty()) return segments
+        val dialogueCues = cues.filterNot { isMusicOrMarkerCue(it) }.sortedBy { it.startMs }
+        if (dialogueCues.isEmpty()) return segments
+
+        return segments.map { seg ->
+            if (seg.type != SkipSegmentType.INTRO) return@map seg
+            val windowStart = (seg.endMs - ALIGN_LOOKBACK_MS).coerceAtLeast(seg.startMs + MIN_SEGMENT_MS)
+            val windowEnd = seg.endMs + ALIGN_LOOKAHEAD_MS
+            val firstDialogue = dialogueCues.firstOrNull { cue ->
+                cue.startMs in windowStart..windowEnd
+            } ?: return@map seg
+
+            val alignedEnd = (firstDialogue.startMs - PRE_DIALOGUE_LEAD_MS)
+                .coerceAtLeast(seg.startMs + MIN_SEGMENT_MS)
+            if (alignedEnd != seg.endMs && alignedEnd <= windowEnd) {
+                seg.copy(endMs = alignedEnd)
+            } else {
+                seg
+            }
+        }
     }
 
     fun validateSegment(segment: SkipSegment): SkipSegment? {

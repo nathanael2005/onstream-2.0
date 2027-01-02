@@ -187,6 +187,20 @@ class MainActivity : ComponentActivity() {
                                     season = screen.season,
                                     episode = screen.episode,
                                     forceStartFromBeginning = screen.forceStartFromBeginning,
+                                    onNavigateToEpisode = { nextSeason, nextEp ->
+                                        val nextScreen = ScreenNav.Player(
+                                            tmdbId = screen.tmdbId,
+                                            mediaType = screen.mediaType,
+                                            season = nextSeason,
+                                            episode = nextEp,
+                                            forceStartFromBeginning = true
+                                        )
+                                        if (backStack.isNotEmpty()) {
+                                            backStack[backStack.lastIndex] = nextScreen
+                                        } else {
+                                            backStack.add(nextScreen)
+                                        }
+                                    },
                                     onBack = { navigateBack() }
                                 )
                             }
